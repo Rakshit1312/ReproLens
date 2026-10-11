@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import {
   Activity,
@@ -31,15 +36,6 @@ import {
   Zap,
 } from "lucide-react";
 
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { CompatibilityStatus } from "./CompatibilityStatus.js";
 import {
   buildRuntimeComparisonRows,
@@ -413,47 +409,51 @@ export default function App() {
 
   const [refreshing, setRefreshing] = useState(false);
 
-  async function loadData(llm = useLlm) {
-    try {
-      setError("");
-      setRefreshing(true);
-
-      const [analysisResponse, modelsResponse] =
-        await Promise.all([
-          fetch(`${API}/analyze`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              repository: ".",
-              top_k: 5,
-              sourcegraph: false,
-              llm,
-            }),
+  const fetchData = useCallback(async (llm) => {
+    const [analysisResponse, modelsResponse] =
+      await Promise.all([
+        fetch(`${API}/analyze`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            repository: ".",
+            top_k: 5,
+            sourcegraph: false,
+            llm,
           }),
+        }),
 
-          fetch(`${API}/models`),
-        ]);
+        fetch(`${API}/models`),
+      ]);
 
-      if (!analysisResponse.ok) {
-        throw new Error(
-          `Analysis API returned ${analysisResponse.status}`
-        );
-      }
+    if (!analysisResponse.ok) {
+      throw new Error(
+        `Analysis API returned ${analysisResponse.status}`
+      );
+    }
 
-      if (!modelsResponse.ok) {
-        throw new Error(
-          `Models API returned ${modelsResponse.status}`
-        );
-      }
+    if (!modelsResponse.ok) {
+      throw new Error(
+        `Models API returned ${modelsResponse.status}`
+      );
+    }
 
-      const analysisData =
-        await analysisResponse.json();
+    const [analysisData, modelsData] =
+      await Promise.all([
+        analysisResponse.json(),
+        modelsResponse.json(),
+      ]);
 
-      const modelsData =
-        await modelsResponse.json();
+    return { analysisData, modelsData };
+  }, []);
 
+  const loadData = useCallback(async (llm) => {
+    try {
+      const { analysisData, modelsData } =
+        await fetchData(llm);
+      setError("");
       setAnalysis(analysisData);
       setModels(modelsData);
     } catch (err) {
@@ -465,11 +465,38 @@ export default function App() {
       setLoading(false);
       setRefreshing(false);
     }
-  }
+  }, [fetchData]);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    let active = true;
+
+    fetchData(false)
+      .then(({ analysisData, modelsData }) => {
+        if (active) {
+          setError("");
+          setAnalysis(analysisData);
+          setModels(modelsData);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err.message ||
+              "Unable to connect to ReproLens API."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [fetchData]);
 
   const score = Number(
     analysis?.prediction?.risk_score || 0
@@ -613,7 +640,11 @@ f1: Number(
 
               <button
                 className="secondary-button"
-                onClick={loadData}
+                onClick={() => {
+                  setError("");
+                  setRefreshing(true);
+                  void loadData(useLlm);
+                }}
               >
                 <RefreshCw
                   size={15}
@@ -873,7 +904,9 @@ f1: Number(
             onChange={(event) => {
               const enabled = event.target.checked;
               setUseLlm(enabled);
-              loadData(enabled);
+              setError("");
+              setRefreshing(true);
+              void loadData(enabled);
             }}
           />
           <span>
