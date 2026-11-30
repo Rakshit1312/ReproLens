@@ -28,6 +28,13 @@ class LLMConfigurationError(LLMServiceError):
     """The selected provider is missing required configuration."""
 
 
+def _safe_provider_error(message: str) -> "LLMProviderError":
+    """A provider error whose fixed message is safe to show in CLI/CI output."""
+    error = LLMProviderError(message)
+    error.safe_detail = message
+    return error
+
+
 def _provider_error_detail(exc: urllib.error.HTTPError) -> str:
     """The provider's own short error code/message (never headers or the URL)."""
     try:
@@ -175,20 +182,20 @@ class LLMService:
                 raise LLMTimeoutError(
                     f"LLM provider did not respond within {self.timeout:g} seconds."
                 ) from None
-            raise LLMProviderError(
+            raise _safe_provider_error(
                 f"LLM provider is unavailable at the configured endpoint."
             ) from None
         except (UnicodeDecodeError, json.JSONDecodeError):
-            raise LLMProviderError(
+            raise _safe_provider_error(
                 "LLM provider returned malformed JSON."
             ) from None
         except OSError:
-            raise LLMProviderError(
+            raise _safe_provider_error(
                 "LLM provider is unavailable at the configured endpoint."
             ) from None
 
         if not isinstance(data, dict):
-            raise LLMProviderError("LLM provider returned an invalid response.")
+            raise _safe_provider_error("LLM provider returned an invalid response.")
 
         if self.provider == "ollama":
             text = data.get("response")
@@ -196,12 +203,12 @@ class LLMService:
             try:
                 text = data["choices"][0]["message"]["content"]
             except (KeyError, IndexError, TypeError):
-                raise LLMProviderError(
+                raise _safe_provider_error(
                     "LLM provider response is missing completion content."
                 ) from None
 
         if not isinstance(text, str) or not text.strip():
-            raise LLMProviderError(
+            raise _safe_provider_error(
                 "LLM provider response is missing completion content."
             )
         return text.strip()
