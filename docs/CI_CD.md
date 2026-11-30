@@ -69,7 +69,7 @@ change. For example, Google Gemini (free key from https://aistudio.google.com):
 |---|---|---|
 | Secret | `REPROLENS_LLM_API_KEY` | the Gemini API key |
 | Variable | `REPROLENS_LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` |
-| Variable | `REPROLENS_LLM_MODEL` | `gemini-3.8-flash` (`gemini-2.5-flash` is closed to new users) |
+| Variable | `REPROLENS_LLM_MODEL` | `gemini-3.5-flash-lite` (used in this repository's CI; `gemini-3.8-flash` was often overloaded with HTTP 503, and `gemini-2.5-flash` is closed to new users) |
 
 Transient provider overload (HTTP 429/500/502/503/504) is retried up to three
 times with 5 s, 15 s and 30 s waits, honouring a short `Retry-After`; set
