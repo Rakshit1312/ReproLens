@@ -56,6 +56,24 @@ Then merge a harmless change to `main` and watch CD:
 automatically, and the dashboard's "CI snapshot · commit …" badge shows the new
 commit.
 
+## LLM provider for the AI step
+
+The default is GitHub Models through the built-in token. In this repository
+GitHub Models answered every request, including a plain documented `curl` call,
+with `200 text/plain "OK"` instead of a completion (verified in CI on
+2026-11-30). The AI step therefore falls back, and the PR comment states the
+exact reason. Any OpenAI-compatible provider can be used instead, with no code
+change. For example, Google Gemini (free key from https://aistudio.google.com):
+
+| Kind | Name | Value |
+|---|---|---|
+| Secret | `REPROLENS_LLM_API_KEY` | the Gemini API key |
+| Variable | `REPROLENS_LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Variable | `REPROLENS_LLM_MODEL` | `gemini-2.5-flash` |
+
+Whatever the provider, the model's answer is checked by the claims validator,
+and a rejected answer is replaced by the evidence-only fallback.
+
 ## One-time repository settings
 
 - **GitHub Pages:** Settings → Pages → Build and deployment → Source: **GitHub Actions**.
