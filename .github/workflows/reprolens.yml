@@ -119,7 +119,6 @@ jobs:
           args="reprolens-report.json --markdown reprolens-summary.md"
           [ -f reprolens-report-llm.json ] && args="$args --llm-report reprolens-report-llm.json"
           [ -s llm-error.txt ] && args="$args --llm-error llm-error.txt"
-          [ -s llm-probe.txt ] && args="$args --llm-probe llm-probe.txt"
           for f in sourcegraph-evidence-*.json; do [ -f "$f" ] && args="$args --sourcegraph $f"; done
           python -m reprolens.ci_summary $args
           cat reprolens-summary.md >> "$GITHUB_STEP_SUMMARY"
