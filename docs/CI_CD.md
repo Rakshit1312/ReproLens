@@ -69,7 +69,11 @@ change. For example, Google Gemini (free key from https://aistudio.google.com):
 |---|---|---|
 | Secret | `REPROLENS_LLM_API_KEY` | the Gemini API key |
 | Variable | `REPROLENS_LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` |
-| Variable | `REPROLENS_LLM_MODEL` | `gemini-2.5-flash` |
+| Variable | `REPROLENS_LLM_MODEL` | `gemini-3.8-flash` (`gemini-2.5-flash` is closed to new users) |
+
+Transient provider overload (HTTP 429/500/502/503/504) is retried up to three
+times with 5 s, 15 s and 30 s waits, honouring a short `Retry-After`; set
+`REPROLENS_LLM_RETRIES` to change the count. Other errors fail at once.
 
 Whatever the provider, the model's answer is checked by the claims validator,
 and a rejected answer is replaced by the evidence-only fallback.

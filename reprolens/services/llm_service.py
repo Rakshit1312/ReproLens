@@ -4,6 +4,7 @@ import json
 import math
 import os
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -61,6 +62,11 @@ def _safe_provider_error(message: str) -> "LLMProviderError":
     error = LLMProviderError(message)
     error.safe_detail = message
     return error
+
+
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+_RETRY_WAITS = (5, 15, 30)
+_sleep = time.sleep  # patched in tests
 
 
 def _provider_error_detail(exc: urllib.error.HTTPError) -> str:
@@ -141,6 +147,33 @@ class LLMService:
             raise LLMConfigurationError(
                 "REPROLENS_LLM_TIMEOUT must be a positive number of seconds."
             )
+        try:
+            self.retries = max(0, int(os.getenv("REPROLENS_LLM_RETRIES", "3")))
+        except ValueError as exc:
+            raise LLMConfigurationError(
+                "REPROLENS_LLM_RETRIES must be a whole number."
+            ) from exc
+
+    def _open_with_retry(self, request: urllib.request.Request):
+        """Open the request, retrying transient overload responses.
+
+        HTTP 429/500/502/503/504 are retried up to ``REPROLENS_LLM_RETRIES``
+        times (default 3) with increasing waits, honouring a short numeric
+        Retry-After. Any other error is raised immediately.
+        """
+        attempt = 0
+        while True:
+            try:
+                return urllib.request.urlopen(request, timeout=self.timeout)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in _RETRYABLE_STATUS or attempt >= self.retries:
+                    raise
+                wait = _RETRY_WAITS[min(attempt, len(_RETRY_WAITS) - 1)]
+                retry_after = exc.headers.get("Retry-After", "") if exc.headers else ""
+                if str(retry_after).strip().isdigit():
+                    wait = min(int(str(retry_after).strip()), 60)
+                attempt += 1
+                _sleep(wait)
 
     def generate(
         self, prompt: str, temperature: float = 0.1, json_mode: bool = False
@@ -202,7 +235,7 @@ class LLMService:
         )
         response_shape = "unknown response"
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with self._open_with_retry(request) as response:
                 raw = response.read()
                 headers_in = getattr(response, "headers", None)
                 content_type = headers_in.get("Content-Type", "") if headers_in else ""

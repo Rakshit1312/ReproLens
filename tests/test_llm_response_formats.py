@@ -134,3 +134,52 @@ def test_unreadable_reply_reports_its_shape_not_its_content(service, monkeypatch
     detail = error.value.safe_detail
     assert "malformed JSON" in detail and "content-type text/html" in detail
     assert "not json" not in detail and "token-value" not in detail
+
+
+def _flaky(monkeypatch, codes, retry_after=None):
+    """urlopen fails with each code in ``codes`` once, then succeeds."""
+    import io
+    import urllib.error
+
+    calls, waits = [], []
+    monkeypatch.setattr(llm_service, "_sleep", waits.append)
+
+    def urlopen(request, timeout=None):
+        calls.append(1)
+        if len(calls) <= len(codes):
+            hdrs = Message()
+            if retry_after is not None:
+                hdrs["Retry-After"] = retry_after
+            raise urllib.error.HTTPError(request.full_url, codes[len(calls) - 1], "busy",
+                                         hdrs, io.BytesIO(b"{}"))
+        return _Response(json.dumps(COMPLETION).encode(), {"Content-Type": "application/json"})
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", urlopen)
+    return calls, waits
+
+
+def test_transient_overload_is_retried(service, monkeypatch):
+    calls, waits = _flaky(monkeypatch, [503, 429])
+    assert service.generate("p") == "Answer: Yes."
+    assert len(calls) == 3 and waits == [5, 15]
+
+
+def test_retry_after_is_honoured_and_capped(service, monkeypatch):
+    _, waits = _flaky(monkeypatch, [503], retry_after="600")
+    assert service.generate("p") == "Answer: Yes."
+    assert waits == [60]
+
+
+def test_retries_give_up_with_the_provider_error(service, monkeypatch):
+    calls, waits = _flaky(monkeypatch, [503] * 10)
+    with pytest.raises(llm_service.LLMProviderError) as error:
+        service.generate("p")
+    assert len(calls) == 4 and len(waits) == 3
+    assert error.value.safe_detail.startswith("HTTP 503")
+
+
+def test_client_errors_are_not_retried(service, monkeypatch):
+    calls, waits = _flaky(monkeypatch, [400, 400])
+    with pytest.raises(llm_service.LLMProviderError):
+        service.generate("p")
+    assert len(calls) == 1 and waits == []
