@@ -98,9 +98,10 @@ jobs:
           REPROLENS_LLM_CONTRACT: claims
           REPROLENS_LLM_JSON_MODE: '1'
           REPROLENS_LLM_TIMEOUT: '90'
-        run: >-
-          python -m reprolens.cli analyze . --no-sourcegraph --llm --json
-          --question-preset requirement --output reprolens-report-llm.json
+        run: |
+          python -m reprolens.cli analyze . --no-sourcegraph --llm --json \
+            --question-preset requirement --output reprolens-report-llm.json \
+            2> llm-error.txt || { cat llm-error.txt; exit 1; }
 
       - name: Sourcegraph code search (public cross-repository evidence)
         continue-on-error: true
@@ -117,6 +118,7 @@ jobs:
         run: |
           args="reprolens-report.json --markdown reprolens-summary.md"
           [ -f reprolens-report-llm.json ] && args="$args --llm-report reprolens-report-llm.json"
+          [ -s llm-error.txt ] && args="$args --llm-error llm-error.txt"
           for f in sourcegraph-evidence-*.json; do [ -f "$f" ] && args="$args --sourcegraph $f"; done
           python -m reprolens.ci_summary $args
           cat reprolens-summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -151,6 +153,7 @@ jobs:
             reprolens-report.json
             reprolens-report-llm.json
             reprolens-summary.md
+            llm-error.txt
             sourcegraph-evidence-*.json
           if-no-files-found: warn
 

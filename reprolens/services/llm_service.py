@@ -28,6 +28,24 @@ class LLMConfigurationError(LLMServiceError):
     """The selected provider is missing required configuration."""
 
 
+def _provider_error_detail(exc: urllib.error.HTTPError) -> str:
+    """The provider's own short error code/message (never headers or the URL)."""
+    try:
+        body = json.loads(exc.read().decode("utf-8", "replace"))
+    except (OSError, ValueError, AttributeError):
+        return ""
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        code = str(error.get("code") or "").strip()
+        message = str(error.get("message") or "").strip()
+    elif isinstance(body, dict):
+        code, message = "", str(body.get("message") or body.get("error") or "").strip()
+    else:
+        return ""
+    detail = ": ".join(part for part in (code, message) if part)
+    return f" ({detail[:200]})" if detail else ""
+
+
 class LLMProviderError(LLMServiceError):
     """The selected provider could not return a valid completion."""
 
@@ -141,9 +159,13 @@ class LLMService:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 data = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise LLMProviderError(
-                f"LLM provider returned HTTP {exc.code}."
-            ) from None
+            detail = _provider_error_detail(exc)
+            if self.api_key:
+                detail = detail.replace(self.api_key, "***")
+            error = LLMProviderError(f"LLM provider returned HTTP {exc.code}{detail}.")
+            # Safe to show to users and in CI logs: status and provider error code only.
+            error.safe_detail = f"HTTP {exc.code}{detail}"
+            raise error from None
         except (socket.timeout, TimeoutError):
             raise LLMTimeoutError(
                 f"LLM provider did not respond within {self.timeout:g} seconds."

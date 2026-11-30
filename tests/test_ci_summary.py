@@ -91,5 +91,39 @@ def test_llm_and_sourcegraph_sections(tmp_path):
     assert "[github.com/a/b/pyproject.toml](https://sourcegraph.com/github.com/a/b/-/blob/x)" in text
 
 
+def test_llm_failure_reason_is_shown(tmp_path):
+    report = _report(tmp_path, "3.11")
+    error = tmp_path / "llm-error.txt"
+    error.write_text("reprolens: LLM provider failed. Reason: LLM provider returned HTTP 403 "
+                     "(no_access: models permission required).\n", encoding="utf-8")
+    out = tmp_path / "s.md"
+    ci_summary.main([str(report), "--llm-error", str(error), "--markdown", str(out)])
+    assert "HTTP 403 (no_access: models permission required)" in out.read_text(encoding="utf-8")
+
+
+def test_provider_error_detail_is_extracted_without_secrets(monkeypatch):
+    import io
+    import urllib.error
+
+    from reprolens.services import llm_service
+
+    monkeypatch.setenv("REPROLENS_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("REPROLENS_LLM_MODEL", "m")
+    monkeypatch.setenv("REPROLENS_LLM_API_KEY", "secret-token-value")
+    body = b'{"error": {"code": "unauthorized", "message": "Bad credentials"}}'
+
+    def fail(request, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", fail)
+    service = llm_service.LLMService()
+    try:
+        service.generate("p")
+    except llm_service.LLMProviderError as error:
+        text = str(error)
+    assert "HTTP 401 (unauthorized: Bad credentials)" in text
+    assert "secret-token-value" not in text and "http" not in text.lower().replace("http 401", "")
+
+
 def test_missing_report_is_an_error(tmp_path):
     assert ci_summary.main([str(tmp_path / "none.json")]) == 2

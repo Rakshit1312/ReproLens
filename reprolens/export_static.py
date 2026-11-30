@@ -82,7 +82,7 @@ def export(out_dir: Path, repo: Path, llm: bool, question: str) -> dict[str, Any
             meta["llm_snapshot"] = True
             meta["llm_valid"] = (result.get("llm_validation") or {}).get("valid")
         except Exception as error:  # the deployment must not depend on the LLM
-            meta["llm_error"] = type(error).__name__
+            meta["llm_error"] = f"{type(error).__name__}: {error}"[:300]
     _write(out_dir / "meta.json", meta)
     return meta
 

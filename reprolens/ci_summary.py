@@ -96,7 +96,8 @@ def _check_rows(report: dict) -> list[str]:
 
 
 def build_markdown(report: dict, llm_report: dict | None = None,
-                   sourcegraph: list[dict] | None = None) -> str:
+                   sourcegraph: list[dict] | None = None,
+                   llm_error: str | None = None) -> str:
     prediction = report.get("prediction") or {}
     score = prediction.get("risk_score")
     label = "HIGHER RISK" if prediction.get("prediction") == 1 else "LOWER RISK"
@@ -162,8 +163,11 @@ def build_markdown(report: dict, llm_report: dict | None = None,
             "",
         ]
     else:
+        reason = (llm_error or "").strip().splitlines()
+        reason_text = f" Reason: `{reason[-1][:300]}`" if reason else ""
         lines += ["### 🤖 AI explanation", "Not generated in this run (LLM step skipped or "
-                  "unavailable); the deterministic results above are complete.", ""]
+                  "unavailable); the deterministic results above are complete." + reason_text,
+                  ""]
     if sourcegraph:
         lines.append("### 🔎 Sourcegraph code search")
         for evidence in sourcegraph:
@@ -184,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("report")
     parser.add_argument("--llm-report")
     parser.add_argument("--sourcegraph", action="append", default=[])
+    parser.add_argument("--llm-error", help="File with the LLM step's error output")
     parser.add_argument("--markdown", help="Write the summary Markdown here")
     parser.add_argument("--gate", action="store_true",
                         help="Exit 1 on a deterministic requirement violation")
@@ -194,7 +199,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"reprolens: cannot read report {args.report}", file=sys.stderr)
         return 2
     evidence = [e for e in (_load(path) for path in args.sourcegraph) if e]
-    markdown = build_markdown(report, _load(args.llm_report), evidence)
+    llm_error = None
+    if args.llm_error and Path(args.llm_error).is_file():
+        llm_error = Path(args.llm_error).read_text(encoding="utf-8", errors="replace")
+    markdown = build_markdown(report, _load(args.llm_report), evidence, llm_error)
     if args.markdown:
         Path(args.markdown).write_text(markdown, encoding="utf-8")
     else:

@@ -400,10 +400,12 @@ def main():
                 file=sys.stderr,
             )
             raise SystemExit(2) from None
-        except LLMProviderError:
+        except LLMProviderError as error:
             print(
                 "reprolens: LLM provider failed or is unavailable. Check the "
-                "configured endpoint and model, then retry.",
+                "configured endpoint and model, then retry."
+                + (f" Reason: {error.safe_detail}" if getattr(error, "safe_detail", None)
+                   else ""),
                 file=sys.stderr,
             )
             raise SystemExit(2) from None
