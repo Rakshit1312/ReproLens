@@ -186,6 +186,11 @@ class LLMService:
                 "User-Agent": "reprolens-llm-client/0.2",
                 "Authorization": f"Bearer {self.api_key}",
             }
+            host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower()
+            if host == "models.github.ai" or host.endswith(".github.ai"):
+                # GitHub Models' documented request headers.
+                headers["Accept"] = "application/vnd.github+json"
+                headers["X-GitHub-Api-Version"] = "2022-11-28"
 
         request = urllib.request.Request(
             url,
@@ -211,6 +216,9 @@ class LLMService:
                 if len(raw) <= 8:
                     # Too short to hold a credential; shows bodies such as "OK".
                     response_shape += f", body {raw.decode('utf-8', 'replace')!r}"
+                called = urllib.parse.urlsplit(url)
+                # Host and path only; never user info, query string or headers.
+                response_shape += f", from {called.hostname or '?'}{called.path}"
                 data = _parse_completion_body(raw, encoding)
         except urllib.error.HTTPError as exc:
             detail = _provider_error_detail(exc)

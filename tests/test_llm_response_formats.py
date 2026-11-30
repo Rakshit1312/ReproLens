@@ -51,12 +51,38 @@ def _serve(monkeypatch, body, headers=None):
     return captured
 
 
-def test_plain_json_and_request_headers(service, monkeypatch):
+def test_plain_json_and_github_models_headers(service, monkeypatch):
     captured = _serve(monkeypatch, json.dumps(COMPLETION).encode())
     assert service.generate("p") == "Answer: Yes."
     headers = {k.lower(): v for k, v in captured["headers"].items()}
-    assert headers["accept"] == "application/json"
+    assert headers["accept"] == "application/vnd.github+json"
+    assert headers["x-github-api-version"] == "2022-11-28"
     assert headers["accept-encoding"] == "identity"
+
+
+def test_other_providers_get_plain_json_accept(monkeypatch):
+    monkeypatch.setenv("REPROLENS_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("REPROLENS_LLM_MODEL", "m")
+    monkeypatch.setenv("REPROLENS_LLM_API_KEY", "k")
+    monkeypatch.setenv("REPROLENS_LLM_BASE_URL", "https://api.openai.com/v1")
+    captured = _serve(monkeypatch, json.dumps(COMPLETION).encode())
+    assert llm_service.LLMService().generate("p") == "Answer: Yes."
+    headers = {k.lower(): v for k, v in captured["headers"].items()}
+    assert headers["accept"] == "application/json"
+    assert "x-github-api-version" not in headers
+
+
+def test_unreadable_reply_names_host_and_path_without_userinfo(monkeypatch):
+    monkeypatch.setenv("REPROLENS_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("REPROLENS_LLM_MODEL", "m")
+    monkeypatch.setenv("REPROLENS_LLM_API_KEY", "k")
+    monkeypatch.setenv("REPROLENS_LLM_BASE_URL", "https://user:pw@llm.example/v1?key=x")
+    _serve(monkeypatch, b"OK\r\n", {"Content-Type": "text/plain"})
+    with pytest.raises(llm_service.LLMProviderError) as error:
+        llm_service.LLMService().generate("p")
+    detail = error.value.safe_detail
+    assert "from llm.example/v1" in detail
+    assert "user" not in detail and "pw" not in detail and "key=x" not in detail
 
 
 @pytest.mark.parametrize("headers", [
