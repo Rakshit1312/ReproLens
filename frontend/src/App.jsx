@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -18,6 +19,7 @@ import {
   Code2,
   Cpu,
   Database,
+  ExternalLink,
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
@@ -25,9 +27,9 @@ import {
   LayoutDashboard,
   Network,
   RefreshCw,
+  Play,
   Search,
   Server,
-  Settings2,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -38,6 +40,18 @@ import {
 
 import { CompatibilityStatus } from "./CompatibilityStatus.js";
 import {
+  DEFAULT_TARGET,
+  EXAMPLE_REPOSITORIES,
+  apiErrorMessage,
+  buildAnalyzeBody,
+  describeViolation,
+  friendlyError,
+  isGithubUrl,
+  repositoryLabel,
+  searchFromTarget,
+  targetFromSearch,
+} from "./analysisTarget.js";
+import {
   buildRuntimeComparisonRows,
   compatibilityStatuses,
 } from "./runtimeComparison.js";
@@ -47,6 +61,11 @@ const API = "/api";
 // Static deployment (GitHub Pages): read the analysis CI generated for the
 // deployed commit instead of calling the API.
 const STATIC_DATA = import.meta.env.VITE_STATIC_DATA === "true";
+
+// The analysis to open with: from the page URL in live mode (shareable links).
+const INITIAL_TARGET = STATIC_DATA
+  ? DEFAULT_TARGET
+  : targetFromSearch(window.location.search);
 const DATA_BASE = `${import.meta.env.BASE_URL}data`;
 
 async function fetchJson(url, label) {
@@ -384,15 +403,23 @@ function EvidenceCard({ item, index }) {
     item?.text ||
     "Repository context retrieved for the current analysis.";
 
+  const Wrapper = item?.url ? "a" : "div";
+  const linkProps = item?.url
+    ? { href: item.url, target: "_blank", rel: "noreferrer" }
+    : {};
+
   return (
-    <div className="evidence-card">
+    <Wrapper className="evidence-card" {...linkProps}>
       <div className="evidence-icon">
         <FileCode2 size={17} />
       </div>
 
       <div className="evidence-body">
         <div className="evidence-meta">
-          <code>{path}</code>
+          <code>
+            {item?.repository ? `${item.repository} · ` : ""}
+            {path}
+          </code>
 
           <span>
             #{String(index + 1).padStart(2, "0")}
@@ -402,11 +429,12 @@ function EvidenceCard({ item, index }) {
         <p>{preview}</p>
       </div>
 
-      <ChevronRight
-        size={16}
-        className="muted-icon"
-      />
-    </div>
+      {item?.url ? (
+        <ExternalLink size={15} className="muted-icon" />
+      ) : (
+        <ChevronRight size={16} className="muted-icon" />
+      )}
+    </Wrapper>
   );
 }
 
@@ -427,7 +455,22 @@ function EmptyState({
 }
 
 export default function App() {
-  const [active, setActive] = useState("overview");
+  const [active, setActive] = useState(() => {
+    const id = window.location.hash.slice(1);
+    return NAV.concat(SECONDARY).some((item) => item.id === id)
+      ? id
+      : "overview";
+  });
+
+  useEffect(() => {
+    if (window.location.hash.slice(1) !== active) {
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}#${active}`
+      );
+    }
+  }, [active]);
 
   const [analysis, setAnalysis] = useState(null);
 
@@ -443,37 +486,58 @@ export default function App() {
 
   const [snapshot, setSnapshot] = useState(null);
 
-  const fetchData = useCallback(async (llm) => {
+  // The repository and options of the analysis on screen (target) and the
+  // values being edited in the analyse bar (draft).
+  const [target, setTarget] = useState(INITIAL_TARGET);
+
+  const [draft, setDraft] = useState(INITIAL_TARGET);
+
+  const [apiStatus, setApiStatus] = useState(null);
+
+  const [lastRun, setLastRun] = useState(null);
+
+  const repoInputRef = useRef(null);
+
+  const fetchStatus = useCallback(async () => {
+    if (STATIC_DATA) {
+      return null;
+    }
+    try {
+      const response = await fetch(`${API}/status`);
+      return response.ok ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const fetchData = useCallback(async (llm, request = DEFAULT_TARGET) => {
     if (STATIC_DATA) {
       return fetchStaticData(llm);
     }
-    const [analysisResponse, modelsResponse] =
+    const [analysisResponse, modelsResponse, statusData] =
       await Promise.all([
         fetch(`${API}/analyze`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            repository: ".",
-            top_k: 5,
-            sourcegraph: false,
-            llm,
-          }),
+          body: JSON.stringify(buildAnalyzeBody(request, llm)),
         }),
 
         fetch(`${API}/models`),
+
+        fetchStatus(),
       ]);
 
     if (!analysisResponse.ok) {
       throw new Error(
-        `Analysis API returned ${analysisResponse.status}`
+        await apiErrorMessage(analysisResponse, "Analysis")
       );
     }
 
     if (!modelsResponse.ok) {
       throw new Error(
-        `Models API returned ${modelsResponse.status}`
+        await apiErrorMessage(modelsResponse, "Models API")
       );
     }
 
@@ -483,46 +547,87 @@ export default function App() {
         modelsResponse.json(),
       ]);
 
-    return { analysisData, modelsData };
-  }, []);
+    return { analysisData, modelsData, statusData };
+  }, [fetchStatus]);
 
-  const loadData = useCallback(async (llm) => {
+  const loadData = useCallback(async (llm, request) => {
     try {
-      const { analysisData, modelsData, meta } =
-        await fetchData(llm);
+      const { analysisData, modelsData, meta, statusData } =
+        await fetchData(llm, request);
       setError("");
       setAnalysis(analysisData);
       setModels(modelsData);
       setSnapshot(meta || null);
+      if (statusData) {
+        setApiStatus(statusData);
+      }
+      setTarget(request);
+      setLastRun(new Date());
+      if (!STATIC_DATA) {
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${searchFromTarget(request)}${window.location.hash}`
+        );
+      }
+      return true;
     } catch (err) {
-      setError(
-        err.message ||
-          "Unable to connect to ReproLens API."
-      );
+      setError(friendlyError(err));
+      return false;
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
   }, [fetchData]);
 
+  function rerun(llm = useLlm, request = target) {
+    setError("");
+    setRefreshing(true);
+    return loadData(llm, request);
+  }
+
+  function runDraft() {
+    void rerun(useLlm, draft);
+  }
+
+  function focusRepository() {
+    setActive("overview");
+    window.setTimeout(() => repoInputRef.current?.focus(), 0);
+  }
+
+  useEffect(() => {
+    function onKey(event) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        repoInputRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   useEffect(() => {
     let active = true;
 
-    fetchData(false)
-      .then(({ analysisData, modelsData, meta }) => {
+    fetchData(false, INITIAL_TARGET)
+      .then(({ analysisData, modelsData, meta, statusData }) => {
         if (active) {
           setError("");
           setAnalysis(analysisData);
           setModels(modelsData);
           setSnapshot(meta || null);
+          setApiStatus(statusData || null);
+          setLastRun(new Date());
         }
       })
       .catch((err) => {
         if (active) {
-          setError(
-            err.message ||
-              "Unable to connect to ReproLens API."
-          );
+          setError(friendlyError(err));
+          void fetchStatus().then((statusData) => {
+            if (active && statusData) {
+              setApiStatus(statusData);
+            }
+          });
         }
       })
       .finally(() => {
@@ -535,7 +640,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [fetchData]);
+  }, [fetchData, fetchStatus]);
 
   const score = Number(
     analysis?.prediction?.risk_score || 0
@@ -559,6 +664,34 @@ export default function App() {
 
   const evidence =
     analysis?.retrieved_context || [];
+
+  const gate = analysis?.gate || null;
+
+  const llmConfigured = STATIC_DATA
+    ? Boolean(snapshot?.llm_snapshot)
+    : Boolean(apiStatus?.llm?.configured);
+
+  const repoName = repositoryLabel(analysis);
+
+  const ciRuntimeRows = buildRuntimeComparisonRows(
+    analysis?.development_fingerprint || {},
+    analysis?.ci_fingerprint || {},
+    features
+  );
+
+  // The requirement check (repository requirement vs CI declaration) is the
+  // row the gate is about; fall back to the CI declaration row.
+  const ciRuntimeRow =
+    ciRuntimeRows.find((row) => /requirement/i.test(row.label)) ||
+    ciRuntimeRows.find((row) => /declared/i.test(row.label)) ||
+    null;
+
+  const ciRunner = getFingerprintValue(
+    analysis?.ci_fingerprint || {},
+    "platform",
+    ["ci_runner", "runner"],
+    "Not declared"
+  );
 
   const modelRows = useMemo(() => {
     const raw = models?.models || {};
@@ -596,17 +729,7 @@ f1: Number(
 
   const cvRows = models?.cross_validation?.results || [];
 
-  const cvData = cvRows.length
-    ? cvRows
-    : [
-        { model: "Logistic Regression", accuracy: 0.90, f1: 0.867 },
-        { model: "Decision Tree", accuracy: 0.95, f1: 0.933 },
-        { model: "Random Forest", accuracy: 0.75, f1: 0.533 },
-        { model: "SVM", accuracy: 0.95, f1: 0.933 },
-        { model: "Gradient Boosting", accuracy: 0.90, f1: 0.867 },
-      ];
-
-  const validationChartData = cvData.map((row) => {
+  const validationChartData = cvRows.map((row) => {
     const holdout = modelRows.find((item) => item.name === row.model);
 
     return {
@@ -638,6 +761,135 @@ f1: Number(
       ),
     })
   );
+
+  function renderAnalyzeBar() {
+    if (STATIC_DATA) {
+      return (
+        <div className="analyze-bar static">
+          <div className="analyze-static-note">
+            <strong>Deployed CI snapshot of {repoName}</strong>
+            <span>
+              This page is the read-only result produced by the deployment
+              pipeline. Run ReproLens locally (scripts/start-api.ps1, then
+              npm --prefix frontend run dev) to analyse any repository.
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    const cloning = refreshing && isGithubUrl(draft.repository);
+
+    return (
+      <form
+        className="analyze-bar"
+        onSubmit={(event) => {
+          event.preventDefault();
+          runDraft();
+        }}
+      >
+        <div className="analyze-fields">
+          <label className="analyze-field repo">
+            <span>Repository</span>
+            <input
+              ref={repoInputRef}
+              value={draft.repository}
+              placeholder="https://github.com/OWNER/REPO or a local folder path"
+              spellCheck={false}
+              onChange={(event) =>
+                setDraft({ ...draft, repository: event.target.value })
+              }
+            />
+          </label>
+
+          <label className="analyze-field question">
+            <span>Question (optional, used by retrieval and the AI)</span>
+            <input
+              value={draft.question}
+              placeholder="e.g. Does the CI Python version satisfy requires-python?"
+              onChange={(event) =>
+                setDraft({ ...draft, question: event.target.value })
+              }
+            />
+          </label>
+
+          <button
+            className="primary-button analyze-submit"
+            type="submit"
+            disabled={refreshing}
+          >
+            {refreshing ? (
+              <RefreshCw size={15} className="spin" />
+            ) : (
+              <Play size={15} />
+            )}
+            {cloning ? "Cloning…" : refreshing ? "Analyzing…" : "Analyze"}
+          </button>
+        </div>
+
+        <div className="analyze-options">
+          <label className="analyze-check">
+            <input
+              type="checkbox"
+              checked={draft.sourcegraph}
+              onChange={(event) =>
+                setDraft({ ...draft, sourcegraph: event.target.checked })
+              }
+            />
+            Sourcegraph public code search
+          </label>
+
+          <label
+            className={`analyze-check ${llmConfigured ? "" : "disabled"}`}
+            title={
+              llmConfigured
+                ? `Uses ${apiStatus?.llm?.model}`
+                : "Start the API with an LLM key (scripts/start-api.ps1) to enable"
+            }
+          >
+            <input
+              type="checkbox"
+              checked={useLlm && llmConfigured}
+              disabled={!llmConfigured}
+              onChange={(event) => setUseLlm(event.target.checked)}
+            />
+            AI explanation
+            <em>
+              {llmConfigured
+                ? apiStatus?.llm?.model
+                : "not configured"}
+            </em>
+          </label>
+
+          <div className="analyze-examples">
+            <span>Try</span>
+            {EXAMPLE_REPOSITORIES.map((example) => (
+              <button
+                type="button"
+                key={example.repository}
+                disabled={refreshing}
+                onClick={() => {
+                  const next = { ...draft, repository: example.repository };
+                  setDraft(next);
+                  void rerun(useLlm && llmConfigured, next);
+                }}
+              >
+                {example.label}
+              </button>
+            ))}
+          </div>
+
+          {analysis && (
+            <span className="analyze-last">
+              Showing <strong>{repoName}</strong>
+              {lastRun ? ` · ${lastRun.toLocaleTimeString()}` : ""}
+              {gate ? (gate.passed ? " · gate passed" : " · gate FAILED") : ""}
+            </span>
+          )}
+        </div>
+      </form>
+    );
+  }
 
   function renderOverview() {
     return (
@@ -679,10 +931,9 @@ f1: Number(
 
               <button
                 className="secondary-button"
+                disabled={STATIC_DATA || refreshing}
                 onClick={() => {
-                  setError("");
-                  setRefreshing(true);
-                  void loadData(useLlm);
+                  void rerun();
                 }}
               >
                 <RefreshCw
@@ -733,10 +984,17 @@ f1: Number(
           />
 
           <MetricCard
-            label="Models evaluated"
-            value={modelRows.length || "—"}
-            detail="Against controlled holdout"
-            icon={BarChart3}
+            label="CI gate"
+            value={gate ? (gate.passed ? "PASS" : "FAIL") : "—"}
+            detail={
+              gate
+                ? gate.passed
+                  ? "No requirement violation"
+                  : `${gate.violations.length} requirement violation(s)`
+                : "Not evaluated"
+            }
+            icon={Workflow}
+            tone={gate ? (gate.passed ? "risk-low" : "risk-high") : ""}
           />
         </div>
 
@@ -922,7 +1180,10 @@ f1: Number(
           action={
             <button
               className="secondary-button"
-              onClick={loadData}
+              disabled={STATIC_DATA || refreshing}
+              onClick={() => {
+                void rerun();
+              }}
             >
               <RefreshCw
                 size={15}
@@ -939,13 +1200,15 @@ f1: Number(
           <input
             type="checkbox"
             checked={useLlm}
-            disabled={refreshing}
+            disabled={refreshing || (!STATIC_DATA && !llmConfigured)}
             onChange={(event) => {
               const enabled = event.target.checked;
               setUseLlm(enabled);
-              setError("");
-              setRefreshing(true);
-              void loadData(enabled);
+              void rerun(enabled).then((ok) => {
+                if (!ok) {
+                  setUseLlm(!enabled);
+                }
+              });
             }}
           />
           <span>
@@ -957,7 +1220,9 @@ f1: Number(
             <small>
               {STATIC_DATA
                 ? "Validated explanation produced by the deployment pipeline for this commit."
-                : "Uses the configured provider and repository evidence."}
+                : llmConfigured
+                  ? `Re-runs this analysis with ${apiStatus?.llm?.provider} · ${apiStatus?.llm?.model}; the answer is checked by the claims validator.`
+                  : "No LLM is configured on the API. Start it with scripts/start-api.ps1 and enter an API key."}
             </small>
           </span>
         </label>
@@ -1046,8 +1311,21 @@ f1: Number(
               ]
                 .filter(Boolean)
                 .join(" · ")}
+              action={
+                analysis.llm_validation && (
+                  <span
+                    className={`status-pill ${
+                      analysis.llm_validation.valid ? "success" : "risk-medium"
+                    }`}
+                  >
+                    {analysis.llm_validation.valid
+                      ? "ACCEPTED BY VALIDATOR"
+                      : "REJECTED · EVIDENCE-ONLY FALLBACK"}
+                  </span>
+                )
+              }
             />
-            <p>{analysis.explanation}</p>
+            <pre className="explanation-text">{analysis.explanation}</pre>
           </section>
         )}
 
@@ -1511,7 +1789,11 @@ f1: Number(
           <SectionHeader
             eyebrow="SOURCEGRAPH"
             title="Remote code intelligence"
-            description="Optional Sourcegraph integration point for broader repository search."
+            description={
+              analysis?.sourcegraph_query
+                ? `Public code search on sourcegraph.com · query: ${analysis.sourcegraph_query}`
+                : "Public code search across open-source repositories (sourcegraph.com)."
+            }
           />
 
           {(analysis?.sourcegraph_results || [])
@@ -1537,13 +1819,14 @@ f1: Number(
                 </strong>
 
                 <p>
-                  Sourcegraph was disabled for
-                  the current local demo request.
+                  {analysis?.sourcegraph_status === "disabled" || !analysis
+                    ? "Sourcegraph was off for this analysis. Tick “Sourcegraph public code search” and press Analyze."
+                    : `Sourcegraph status: ${analysis.sourcegraph_status}.`}
                 </p>
               </div>
 
               <span className="status-pill neutral">
-                OPTIONAL
+                {(analysis?.sourcegraph_status || "off").toUpperCase()}
               </span>
             </div>
           )}
@@ -1553,41 +1836,62 @@ f1: Number(
   }
 
   function renderCI() {
+    const actionsUrl = analysis?.repository_url
+      ? `${analysis.repository_url}/actions`
+      : null;
+
     return (
       <>
         <SectionHeader
           eyebrow="CONTINUOUS INTEGRATION"
-          title="CI readiness"
-          description="A developer-facing view of what ReproLens checks before execution."
+          title="CI gate for this repository"
+          description="The same deterministic gate that runs in GitHub Actions (python -m reprolens.ci_summary --gate)."
         />
 
-        <div className="ci-status">
+        <div className={`ci-status ${gate && !gate.passed ? "failed" : ""}`}>
           <div className="ci-status-main">
-            <div className="ci-check-icon">
-              <CheckCircle2 size={25} />
+            <div className={`ci-check-icon ${gate && !gate.passed ? "failed" : ""}`}>
+              {gate && !gate.passed ? (
+                <XCircle size={25} />
+              ) : (
+                <CheckCircle2 size={25} />
+              )}
             </div>
 
             <div>
               <span className="eyebrow">
-                CURRENT RUN
+                {repoName}
               </span>
 
               <h3>
-                Analysis pipeline ready
+                {!gate
+                  ? "Gate not evaluated"
+                  : gate.passed
+                    ? "Gate passed: no requirement violation"
+                    : "Gate failed: requirement violation"}
               </h3>
 
-              <p>
-                The local ReproLens analysis
-                completed successfully. This view
-                represents the pre-CI gate rather
-                than a real remote workflow.
-              </p>
+              {gate && !gate.passed ? (
+                <ul className="gate-violations">
+                  {gate.violations.map((violation, index) => (
+                    <li key={index}>{describeViolation(violation)}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p>
+                  {gate?.rule ||
+                    "Run an analysis to evaluate the gate."}
+                </p>
+              )}
             </div>
           </div>
 
-          <span className="status-pill success">
-            <CheckCircle2 size={12} />
-            READY
+          <span
+            className={`status-pill ${
+              !gate ? "neutral" : gate.passed ? "success" : "risk-high"
+            }`}
+          >
+            {!gate ? "UNKNOWN" : gate.passed ? "PASS" : "FAIL"}
           </span>
         </div>
 
@@ -1595,108 +1899,113 @@ f1: Number(
           <div className="panel ci-card">
             <GitBranch size={19} />
 
-            <span>Branch</span>
+            <span>Repository</span>
 
-            <strong>main</strong>
+            <strong>{repoName}</strong>
 
             <small>
-              repository target
+              {analysis?.repository_url ? (
+                <a href={analysis.repository_url} target="_blank" rel="noreferrer">
+                  Open on GitHub
+                </a>
+              ) : (
+                "local folder"
+              )}
             </small>
           </div>
 
           <div className="panel ci-card">
             <Server size={19} />
 
-            <span>Runner</span>
+            <span>CI runner</span>
 
-            <strong>ubuntu-22.04</strong>
+            <strong>{ciRunner}</strong>
 
             <small>
-              GitHub Actions
+              declared in the workflows
             </small>
           </div>
 
-          <div className="panel ci-card">
-            <Cpu size={19} />
+          {ciRuntimeRow && (
+            <div className="panel ci-card">
+              <Cpu size={19} />
 
-            <span>Runtime</span>
+              <span>Runtime declared in CI</span>
 
-            <strong>Python 3.11</strong>
+              <strong>{ciRuntimeRow.ci}</strong>
 
-            <small>
-              CI toolchain
-            </small>
-          </div>
+              <small>
+                repository requires: {ciRuntimeRow.dev}
+              </small>
+            </div>
+          )}
+
+          {!ciRuntimeRow && (
+            <div className="panel ci-card">
+              <Cpu size={19} />
+
+              <span>Runtime in CI</span>
+
+              <strong>Not declared</strong>
+
+              <small>no runtime version found</small>
+            </div>
+          )}
 
           <div className="panel ci-card">
             <Zap size={19} />
 
-            <span>Gate</span>
+            <span>Prototype risk</span>
 
             <strong>
-              {riskLabel(score)}
+              {riskLabel(score)} · {formatPercent(score)}
             </strong>
 
             <small>
-              predicted environment risk
+              shown only, never blocks CI
             </small>
           </div>
         </div>
 
         <section className="panel">
           <SectionHeader
-            eyebrow="WORKFLOW"
-            title="Pre-CI decision flow"
+            eyebrow="RUNTIME DECLARATIONS"
+            title="Repository requirement vs CI declaration"
+            description="Each CI value is checked separately (PEP 440 for Python, semver for Node)."
           />
 
-          <div className="ci-timeline">
-            {[
-              [
-                "01",
-                "Fingerprint environments",
-                "Collect development and CI runtime context.",
-              ],
-              [
-                "02",
-                "Extract differences",
-                "Convert differences into structured compatibility features.",
-              ],
-              [
-                "03",
-                "Predict risk",
-                "Run the benchmark prediction model before CI execution.",
-              ],
-              [
-                "04",
-                "Retrieve evidence",
-                "Find relevant repository context for interpretation.",
-              ],
-              [
-                "05",
-                "Gate or continue",
-                "Surface risk to the developer before the build runs.",
-              ],
-            ].map(
-              ([number, title, text], index) => (
-                <div
-                  className="timeline-item"
-                  key={number}
-                >
-                  <span className="timeline-number">
-                    {number}
-                  </span>
+          <EnvironmentTable analysis={analysis} />
+        </section>
 
-                  <div>
-                    <strong>{title}</strong>
+        <section className="panel">
+          <SectionHeader
+            eyebrow="GITHUB ACTIONS"
+            title="Live pipeline"
+            description="On every push and pull request: tests, this analysis with an AI explanation and Sourcegraph evidence, a PR comment, the gate, and a Docker build. Main deploys the image to GHCR and this dashboard to GitHub Pages."
+          />
 
-                    <p>{text}</p>
-                  </div>
-
-                  {index < 4 && (
-                    <ChevronRight size={15} />
-                  )}
-                </div>
-              )
+          <div className="ci-links">
+            {actionsUrl ? (
+              <>
+                <a className="secondary-button" href={actionsUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink size={14} />
+                  GitHub Actions runs
+                </a>
+                <a className="secondary-button" href={`${analysis.repository_url}/pulls`} target="_blank" rel="noreferrer">
+                  <ExternalLink size={14} />
+                  Pull requests (bot comments)
+                </a>
+              </>
+            ) : (
+              <span className="muted-text">
+                This folder has no GitHub remote, so there are no Actions runs to link.
+              </span>
+            )}
+            {STATIC_DATA && snapshot?.run_url && (
+              <a className="secondary-button" href={snapshot.run_url} target="_blank" rel="noreferrer">
+                <ExternalLink size={14} />
+                Run that deployed this page
+              </a>
             )}
           </div>
         </section>
@@ -1826,10 +2135,17 @@ f1: Number(
             <Search size={17} />
 
             <code>
-              environment runtime dependency CI
-              build configuration compatibility
+              {analysis?.retrieval_query || "No analysis yet"}
             </code>
           </div>
+
+          <p className="muted-text query-note">
+            {analysis?.question
+              ? `Your question: “${analysis.question}”`
+              : "No question was asked, so the default runtime and dependency query was used."}{" "}
+            Retriever: {analysis?.retrieval_status || "—"} ·{" "}
+            {evidence.length} contexts returned from {repoName}.
+          </p>
         </section>
       </>
     );
@@ -1849,38 +2165,46 @@ f1: Number(
             [
               Activity,
               "FastAPI",
-              "API gateway",
-              "Connected",
+              STATIC_DATA
+                ? "Not used by the static snapshot"
+                : apiStatus
+                  ? `v${apiStatus.version} · ${apiStatus.working_directory}`
+                  : "127.0.0.1:8000",
+              STATIC_DATA ? "Snapshot" : apiStatus ? "Connected" : "Unreachable",
             ],
             [
               BarChart3,
               "Prediction",
-              "Benchmark model",
-              "Ready",
+              analysis?.prediction?.model || "Benchmark model",
+              modelRows.length ? `${modelRows.length} models` : "Not loaded",
             ],
             [
               Search,
               "RAG",
-              "Local retrieval",
+              `Retriever: ${analysis?.retrieval_status || "—"}`,
               `${evidence.length} contexts`,
             ],
             [
               Network,
               "Sourcegraph",
-              "Remote search",
-              "Optional",
+              apiStatus?.sourcegraph
+                ? `${apiStatus.sourcegraph.endpoint}${apiStatus.sourcegraph.token_configured ? " · token" : " · anonymous public search"}`
+                : "Public code search",
+              analysis?.sourcegraph_status || "—",
             ],
             [
               Sparkles,
               "LLM",
-              "Explanation adapter",
-              "Optional",
+              llmConfigured
+                ? `${apiStatus?.llm?.provider || "CI"} · ${apiStatus?.llm?.model || "snapshot"}`
+                : "No provider configured",
+              llmConfigured ? "Configured" : "Off",
             ],
             [
               GitCommitHorizontal,
               "Git",
-              "Repository integration",
-              "Connected",
+              analysis?.repository_url || "No GitHub remote",
+              analysis?.repository_url ? "GitHub" : "Local",
             ],
           ].map(
             ([
@@ -1925,7 +2249,15 @@ f1: Number(
               <code>POST</code>
               <span>/analyze</span>
               <em>
-                Run repository analysis
+                Analyse a local folder or a GitHub URL
+              </em>
+            </div>
+
+            <div>
+              <code>GET</code>
+              <span>/status</span>
+              <em>
+                Live configuration (no secrets)
               </em>
             </div>
 
@@ -2007,20 +2339,30 @@ f1: Number(
           </div>
         </div>
 
-        <div className="repo-switcher">
+        <button
+          className="repo-switcher"
+          type="button"
+          title="Analyse another repository (Ctrl+K)"
+          onClick={focusRepository}
+          disabled={STATIC_DATA}
+        >
           <div className="repo-avatar">
-            R
+            {repoName.charAt(0).toUpperCase()}
           </div>
 
           <div>
-            <strong>ReproLens</strong>
+            <strong>{repoName}</strong>
             <span>
-              main · local
+              {STATIC_DATA
+                ? `snapshot · ${(snapshot?.commit || "").slice(0, 7)}`
+                : analysis?.repository_url
+                  ? "GitHub"
+                  : "local folder"}
             </span>
           </div>
 
           <ChevronRight size={14} />
-        </div>
+        </button>
 
         <nav>
           <span className="nav-label">
@@ -2080,15 +2422,23 @@ f1: Number(
 
         <div className="sidebar-bottom">
           <div className="api-status">
-            <span className="live-dot" />
+            <span
+              className={`live-dot ${
+                STATIC_DATA || apiStatus ? "" : "offline"
+              }`}
+            />
 
             <div>
               <strong>
-                API connected
+                {STATIC_DATA
+                  ? "Static CI snapshot"
+                  : apiStatus
+                    ? "API connected"
+                    : "API not reachable"}
               </strong>
 
               <span>
-                127.0.0.1:8000
+                {STATIC_DATA ? "GitHub Pages" : "127.0.0.1:8000"}
               </span>
             </div>
           </div>
@@ -2134,23 +2484,16 @@ f1: Number(
                 </span>
               </a>
             )}
-            <button
-              className="search-pill"
-              onClick={() =>
-                setActive("retrieval")
-              }
-            >
-              <Search size={14} />
-              <span>Search</span>
-              <kbd>⌘ K</kbd>
-            </button>
-
-            <button
-              className="icon-button"
-              title="Settings"
-            >
-              <Settings2 size={16} />
-            </button>
+            {!STATIC_DATA && (
+              <button
+                className="search-pill"
+                onClick={focusRepository}
+              >
+                <Search size={14} />
+                <span>Analyse a repository</span>
+                <kbd>Ctrl K</kbd>
+              </button>
+            )}
 
             <div className="avatar">
               RC
@@ -2165,25 +2508,35 @@ f1: Number(
 
               <div>
                 <strong>
-                  API connection issue
+                  Request failed
                 </strong>
 
                 <span>{error}</span>
               </div>
 
-              <button onClick={loadData}>
+              <button
+                onClick={() => {
+                  void rerun(useLlm, draft);
+                }}
+              >
                 Retry
               </button>
             </div>
           )}
+
+          {renderAnalyzeBar()}
 
           {renderContent()}
         </div>
 
         <footer className="footer">
           <span>
-            <span className="live-dot" />
-            Analysis pipeline operational
+            <span className={`live-dot ${error ? "offline" : ""}`} />
+            {error
+              ? "Last request failed"
+              : lastRun
+                ? `Last analysis ${lastRun.toLocaleTimeString()} · ${repoName}`
+                : "Ready"}
           </span>
 
           <span>

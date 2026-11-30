@@ -22,6 +22,10 @@ class RepositoryNotFoundError(ValueError):
     """The repository path does not exist or is not a directory."""
 
 
+class RepositoryCloneFailed(RepositoryNotFoundError):
+    """A GitHub repository URL could not be cloned."""
+
+
 def resolve_repository(repo: str | Path) -> Path:
     """The repository as an absolute directory path, or RepositoryNotFoundError.
 
@@ -29,6 +33,14 @@ def resolve_repository(repo: str | Path) -> Path:
     fingerprint is empty and the result would look like a genuine low-risk
     analysis.
     """
+    from .remote_repo import RepositoryCloneError, clone_github_repository, parse_github_url
+
+    github = parse_github_url(str(repo)) if isinstance(repo, str) else None
+    if github:
+        try:
+            return clone_github_repository(*github).resolve()
+        except RepositoryCloneError as error:
+            raise RepositoryCloneFailed(str(error)) from None
     path = Path(repo).resolve()
     if not path.is_dir():
         raise RepositoryNotFoundError(
@@ -60,7 +72,11 @@ def analyze_repository(
     top_k: int = 5,
     use_sourcegraph: bool = True,
     use_llm: bool = False,
+    sourcegraph_query: str | None = None,
+    sourcegraph_anonymous: bool = False,
 ) -> dict[str, Any]:
+    """Analyse a local folder or a public GitHub repository URL."""
+    requested = str(repo)
     repo = resolve_repository(repo)
     dev = fingerprint_repository(repo).to_dict()
     ci = fingerprint_ci(repo).to_dict()
@@ -151,11 +167,16 @@ def analyze_repository(
 
     sourcegraph_results = []
     sourcegraph_status = "disabled"
+    sourcegraph_query = sourcegraph_query or _default_sourcegraph_query(repo)
     if use_sourcegraph:
         try:
-            remote = SourcegraphService()
+            remote = (
+                SourcegraphService(allow_anonymous=True)
+                if sourcegraph_anonymous
+                else SourcegraphService()
+            )
             info = remote.search(
-                query,
+                sourcegraph_query,
                 repo=None,
                 limit=top_k,
             )
@@ -164,6 +185,7 @@ def analyze_repository(
                     "path": r.path,
                     "repository": r.repository,
                     "preview": r.preview,
+                    "url": _safe_file_url(remote, r.repository, r.path),
                 }
                 for r in info
             ]
@@ -172,8 +194,16 @@ def analyze_repository(
             sourcegraph_results = []
             sourcegraph_status = "failed"
 
-    return {
+    from .ci_summary import violations
+    from .remote_repo import github_web_url
+
+    report: dict[str, Any] = {
         "repository": str(repo),
+        "requested_repository": requested,
+        "repository_url": github_web_url(repo),
+        "question": question,
+        "retrieval_query": query,
+        "sourcegraph_query": sourcegraph_query if use_sourcegraph else None,
         "development_fingerprint": dev,
         "ci_fingerprint": ci,
         "compatibility": compatibility,
@@ -199,3 +229,29 @@ def analyze_repository(
             "by evidence."
         ),
     }
+    found = violations(report)
+    report["gate"] = {
+        "passed": not found,
+        "violations": found,
+        "rule": (
+            "Fails only on a deterministic requirement violation; the risk "
+            "score and the AI explanation never decide pass or fail."
+        ),
+    }
+    return report
+
+
+def _default_sourcegraph_query(repo: Path) -> str:
+    """A public code-search query about the runtime this repository declares."""
+    if (repo / "pyproject.toml").is_file():
+        return r"file:pyproject\.toml requires-python lang:toml"
+    if (repo / "package.json").is_file():
+        return r"file:package\.json engines node"
+    return r"file:^\.github/workflows/ runs-on"
+
+
+def _safe_file_url(service: Any, repository: str | None, path: str) -> str:
+    try:
+        return service.file_url(repository, path)
+    except Exception:
+        return ""

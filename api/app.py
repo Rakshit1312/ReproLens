@@ -10,7 +10,13 @@ except ImportError as exc:
         "Install the api extra: pip install -e '.[api]'"
     ) from exc
 
-from reprolens.orchestrator import RepositoryNotFoundError, analyze_repository
+import os
+
+from reprolens.orchestrator import (
+    RepositoryCloneFailed,
+    RepositoryNotFoundError,
+    analyze_repository,
+)
 from reprolens.export_static import models_payload
 from reprolens.services.llm_service import (
     LLMConfigurationError,
@@ -26,10 +32,13 @@ app = FastAPI(
 
 
 class AnalyzeRequest(BaseModel):
+    # A local folder or a public GitHub URL (https://github.com/OWNER/REPO).
     repository: str
     question: str | None = None
     top_k: int = 5
-    sourcegraph: bool = True
+    # Opt-in: sends a code-search query to public sourcegraph.com.
+    sourcegraph: bool = False
+    sourcegraph_query: str | None = None
     llm: bool = False
 
 
@@ -45,12 +54,16 @@ def health():
 def analyze(request: AnalyzeRequest):
     try:
         return analyze_repository(
-            Path(request.repository),
-            question=request.question,
+            request.repository.strip() or ".",
+            question=(request.question or "").strip() or None,
             top_k=request.top_k,
             use_sourcegraph=request.sourcegraph,
             use_llm=request.llm,
+            sourcegraph_query=(request.sourcegraph_query or "").strip() or None,
+            sourcegraph_anonymous=True,
         )
+    except RepositoryCloneFailed as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
     except RepositoryNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from None
     except LLMConfigurationError:
@@ -71,6 +84,38 @@ def analyze(request: AnalyzeRequest):
             status_code=503,
             detail="LLM provider is unavailable or returned an invalid response.",
         ) from None
+
+
+@app.get("/status")
+def status():
+    """Live configuration status for the dashboard. Never returns secrets."""
+    from reprolens.services.llm_service import LLMService
+    from reprolens.services.sourcegraph_service import SourcegraphService
+
+    llm: dict = {"configured": False}
+    try:
+        service = LLMService()
+        llm = {
+            "configured": bool(service.model)
+            and (service.provider == "ollama" or bool(service.api_key)),
+            "provider": service.provider,
+            "model": service.model,
+            "contract": (os.environ.get("REPROLENS_LLM_CONTRACT") or "prose").lower(),
+        }
+    except LLMConfigurationError:
+        pass
+    sourcegraph = SourcegraphService(allow_anonymous=True)
+    return {
+        "status": "ok",
+        "version": app.version,
+        "working_directory": str(Path.cwd()),
+        "llm": llm,
+        "sourcegraph": {
+            "endpoint": sourcegraph.endpoint,
+            "token_configured": bool(sourcegraph.token),
+            "anonymous_public_search": sourcegraph.is_public_instance,
+        },
+    }
 
 
 @app.get("/models")
