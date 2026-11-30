@@ -34,12 +34,17 @@ if (-not $NoLlm -and -not $env:REPROLENS_LLM_API_KEY) {
         # characters such as the ^V that Ctrl+V types into this prompt.
         $plain = (-join ($plain.ToCharArray() | Where-Object { [int]$_ -ge 33 -and [int]$_ -le 126 })).Trim('"', "'")
         if (-not $plain) { break }
-        if ($plain -match '^AIza[0-9A-Za-z_-]{35}$' -or $BaseUrl -notmatch 'googleapis') {
-            $env:REPROLENS_LLM_API_KEY = $plain
-            Write-Host "Key accepted ($($plain.Length) characters)."
-            break
+        if ($plain.Length -lt 20) {
+            Write-Host "Only $($plain.Length) characters were received; the paste probably did not work. Try again with right-click."
+            continue
         }
-        Write-Host "That does not look like a Gemini key (expected 39 characters starting with AIza; got $($plain.Length)). Try again with right-click paste."
+        $env:REPROLENS_LLM_API_KEY = $plain
+        if ($plain -match '^AIza[0-9A-Za-z_-]{35}$') {
+            Write-Host "Key accepted ($($plain.Length) characters, Google API key format)."
+        } else {
+            Write-Host "Key accepted ($($plain.Length) characters). Note: not the classic AIza... format; if requests fail with HTTP 400, check the key."
+        }
+        break
     }
     $plain = $null
 }

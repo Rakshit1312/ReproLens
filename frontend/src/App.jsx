@@ -573,12 +573,14 @@ export default function App() {
       return true;
     } catch (err) {
       setError(friendlyError(err));
+      // The API may have been restarted with a different configuration.
+      void fetchStatus().then((statusData) => setApiStatus(statusData));
       return false;
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [fetchData]);
+  }, [fetchData, fetchStatus]);
 
   function rerun(llm = useLlm, request = target) {
     setError("");
