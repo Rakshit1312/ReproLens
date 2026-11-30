@@ -104,6 +104,22 @@ def test_streamed_reply(service, monkeypatch):
     assert service.generate("p") == "Answer: Yes."
 
 
+def test_list_wrapped_error_detail_is_shown(service, monkeypatch):
+    import io
+    import urllib.error
+
+    body = json.dumps([{"error": {"code": 400, "message": "API key not valid.",
+                                  "status": "INVALID_ARGUMENT"}}]).encode()
+
+    def fail(request, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", fail)
+    with pytest.raises(llm_service.LLMProviderError) as error:
+        service.generate("p")
+    assert error.value.safe_detail == "HTTP 400 (400: API key not valid.)"
+
+
 def test_tiny_plain_reply_is_shown(service, monkeypatch):
     _serve(monkeypatch, b"OK\r\n", {"Content-Type": "text/plain"})
     with pytest.raises(llm_service.LLMProviderError) as error:

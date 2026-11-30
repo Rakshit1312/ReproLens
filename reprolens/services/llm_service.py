@@ -69,6 +69,8 @@ def _provider_error_detail(exc: urllib.error.HTTPError) -> str:
         body = json.loads(exc.read().decode("utf-8", "replace"))
     except (OSError, ValueError, AttributeError):
         return ""
+    if isinstance(body, list) and body:
+        body = body[0]  # Gemini's OpenAI-compatible endpoint wraps errors in a list
     error = body.get("error") if isinstance(body, dict) else None
     if isinstance(error, dict):
         code = str(error.get("code") or "").strip()
