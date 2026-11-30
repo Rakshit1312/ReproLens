@@ -217,3 +217,10 @@ def test_non_json_error_reply_is_described(service, monkeypatch):
     detail = error.value.safe_detail
     assert detail.startswith("HTTP 400 (non-JSON text/html reply")
     assert "<html>" not in detail and "token-value" not in detail
+
+
+def test_control_characters_from_a_terminal_paste_are_removed():
+    key = "AIza" + "k" * 35
+    assert llm_service.clean_api_key("\x16" + key) == key
+    assert llm_service.clean_api_key(key[:10] + "​" + key[10:] + "\x16") == key
+    assert llm_service.api_key_shape(llm_service.clean_api_key("\x16" + key)) == "google"

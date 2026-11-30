@@ -21,14 +21,27 @@ $python = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) { $python = "python" }
 
 if (-not $NoLlm -and -not $env:REPROLENS_LLM_API_KEY) {
-    $secure = Read-Host "LLM API key (input hidden; Enter to skip the AI explanation)" -AsSecureString
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-    try {
-        $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
-    } finally {
-        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    Write-Host "Paste with RIGHT-CLICK (Ctrl+V does not paste into a hidden prompt in Windows PowerShell)."
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $secure = Read-Host "LLM API key (input hidden; Enter to skip the AI explanation)" -AsSecureString
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        try {
+            $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        } finally {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+        # Keep printable ASCII only: drops spaces, line breaks and control
+        # characters such as the ^V that Ctrl+V types into this prompt.
+        $plain = (-join ($plain.ToCharArray() | Where-Object { [int]$_ -ge 33 -and [int]$_ -le 126 })).Trim('"', "'")
+        if (-not $plain) { break }
+        if ($plain -match '^AIza[0-9A-Za-z_-]{35}$' -or $BaseUrl -notmatch 'googleapis') {
+            $env:REPROLENS_LLM_API_KEY = $plain
+            Write-Host "Key accepted ($($plain.Length) characters)."
+            break
+        }
+        Write-Host "That does not look like a Gemini key (expected 39 characters starting with AIza; got $($plain.Length)). Try again with right-click paste."
     }
-    if ($plain) { $env:REPROLENS_LLM_API_KEY = $plain }
+    $plain = $null
 }
 
 if ($env:REPROLENS_LLM_API_KEY -and -not $NoLlm) {

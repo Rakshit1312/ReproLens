@@ -101,6 +101,10 @@ def clean_api_key(value: str | None) -> str | None:
     key = value.strip().strip("'\"").strip()
     if key.lower().startswith("bearer "):
         key = key[7:].strip()
+    # API keys are printable ASCII without spaces. A paste into a hidden
+    # terminal prompt can add control characters (Ctrl+V becomes 0x16 in
+    # Windows PowerShell's Read-Host), so drop anything else.
+    key = "".join(ch for ch in key if 33 <= ord(ch) <= 126).strip("'\"")
     return key or None
 
 
