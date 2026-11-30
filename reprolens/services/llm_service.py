@@ -28,6 +28,33 @@ class LLMConfigurationError(LLMServiceError):
     """The selected provider is missing required configuration."""
 
 
+def _parse_completion_body(raw: bytes, content_encoding: str = "") -> Any:
+    """Decode a provider reply: gzip-compressed, server-sent events or plain JSON."""
+    if "gzip" in (content_encoding or "").lower() or raw[:2] == b"\x1f\x8b":
+        import gzip
+
+        raw = gzip.decompress(raw)
+    text = raw.decode("utf-8").strip()
+    if text.startswith("data:"):
+        # Streamed (SSE) chat completion: join the content deltas.
+        parts: list[str] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            chunk = line[5:].strip()
+            if not chunk or chunk == "[DONE]":
+                continue
+            event = json.loads(chunk)
+            for choice in event.get("choices") or []:
+                piece = (choice.get("delta") or {}).get("content") or (
+                    choice.get("message") or {}).get("content")
+                if piece:
+                    parts.append(piece)
+        return {"choices": [{"message": {"content": "".join(parts)}}]}
+    return json.loads(text)
+
+
 def _safe_provider_error(message: str) -> "LLMProviderError":
     """A provider error whose fixed message is safe to show in CLI/CI output."""
     error = LLMProviderError(message)
@@ -153,6 +180,9 @@ class LLMService:
                 payload["response_format"] = {"type": "json_object"}
             headers = {
                 "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Accept-Encoding": "identity",
+                "User-Agent": "reprolens-llm-client/0.2",
                 "Authorization": f"Bearer {self.api_key}",
             }
 
@@ -162,9 +192,18 @@ class LLMService:
             headers=headers,
             method="POST",
         )
+        response_shape = "unknown response"
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                data = json.loads(response.read().decode("utf-8"))
+                raw = response.read()
+                headers_in = getattr(response, "headers", None)
+                content_type = headers_in.get("Content-Type", "") if headers_in else ""
+                encoding = headers_in.get("Content-Encoding", "") if headers_in else ""
+                response_shape = (
+                    f"content-type {content_type or 'none'}, "
+                    f"encoding {encoding or 'none'}, {len(raw)} bytes"
+                )
+                data = _parse_completion_body(raw, encoding)
         except urllib.error.HTTPError as exc:
             detail = _provider_error_detail(exc)
             if self.api_key:
@@ -185,9 +224,14 @@ class LLMService:
             raise _safe_provider_error(
                 f"LLM provider is unavailable at the configured endpoint."
             ) from None
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, json.JSONDecodeError, OSError, EOFError) as exc:
+            if isinstance(exc, OSError) and not isinstance(exc, (EOFError,)) and \
+                    response_shape == "unknown response":
+                raise _safe_provider_error(
+                    "LLM provider is unavailable at the configured endpoint."
+                ) from None
             raise _safe_provider_error(
-                "LLM provider returned malformed JSON."
+                f"LLM provider returned malformed JSON ({response_shape})."
             ) from None
         except OSError:
             raise _safe_provider_error(

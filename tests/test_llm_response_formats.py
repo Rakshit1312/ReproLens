@@ -1,0 +1,87 @@
+"""The LLM client reads plain, gzip-compressed and streamed (SSE) replies."""
+import gzip
+import json
+import sys
+from email.message import Message
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from reprolens.services import llm_service  # noqa: E402
+
+COMPLETION = {"choices": [{"message": {"content": "Answer: Yes."}}]}
+
+
+class _Response:
+    def __init__(self, body: bytes, headers: dict[str, str]):
+        self.body = body
+        self.headers = Message()
+        for key, value in headers.items():
+            self.headers[key] = value
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return self.body
+
+
+@pytest.fixture
+def service(monkeypatch):
+    monkeypatch.setenv("REPROLENS_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("REPROLENS_LLM_MODEL", "openai/gpt-4.1-mini")
+    monkeypatch.setenv("REPROLENS_LLM_API_KEY", "token-value")
+    monkeypatch.setenv("REPROLENS_LLM_BASE_URL", "https://models.github.ai/inference")
+    return llm_service.LLMService()
+
+
+def _serve(monkeypatch, body, headers=None):
+    captured = {}
+
+    def urlopen(request, timeout=None):
+        captured["headers"] = dict(request.header_items())
+        return _Response(body, headers or {"Content-Type": "application/json"})
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", urlopen)
+    return captured
+
+
+def test_plain_json_and_request_headers(service, monkeypatch):
+    captured = _serve(monkeypatch, json.dumps(COMPLETION).encode())
+    assert service.generate("p") == "Answer: Yes."
+    headers = {k.lower(): v for k, v in captured["headers"].items()}
+    assert headers["accept"] == "application/json"
+    assert headers["accept-encoding"] == "identity"
+
+
+@pytest.mark.parametrize("headers", [
+    {"Content-Type": "application/json", "Content-Encoding": "gzip"},
+    {"Content-Type": "application/json"},  # gzip without the header (magic bytes)
+])
+def test_gzip_reply(service, monkeypatch, headers):
+    _serve(monkeypatch, gzip.compress(json.dumps(COMPLETION).encode()), headers)
+    assert service.generate("p") == "Answer: Yes."
+
+
+def test_streamed_reply(service, monkeypatch):
+    events = [
+        {"choices": [{"delta": {"content": "Answer: "}}]},
+        {"choices": [{"delta": {"content": "Yes."}}]},
+    ]
+    body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n"
+    _serve(monkeypatch, body.encode(), {"Content-Type": "text/event-stream"})
+    assert service.generate("p") == "Answer: Yes."
+
+
+def test_unreadable_reply_reports_its_shape_not_its_content(service, monkeypatch):
+    _serve(monkeypatch, b"<html>not json</html>", {"Content-Type": "text/html"})
+    with pytest.raises(llm_service.LLMProviderError) as error:
+        service.generate("p")
+    detail = error.value.safe_detail
+    assert "malformed JSON" in detail and "content-type text/html" in detail
+    assert "not json" not in detail and "token-value" not in detail
