@@ -117,3 +117,23 @@ def test_api_reports_clone_failure_as_422(monkeypatch):
     with pytest.raises(HTTPException) as error:
         api.analyze(api.AnalyzeRequest(repository="https://github.com/a/b"))
     assert error.value.status_code == 422
+
+
+def test_api_shows_the_safe_provider_reason(monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi import HTTPException
+
+    from api import app as api
+    from reprolens.services.llm_service import LLMProviderError
+
+    def fail(*args, **kwargs):
+        error = LLMProviderError("raw body with secret-token")
+        error.safe_detail = "HTTP 503 (503: This model is currently experiencing high demand.)"
+        raise error
+
+    monkeypatch.setattr(api, "analyze_repository", fail)
+    with pytest.raises(HTTPException) as error:
+        api.analyze(api.AnalyzeRequest(repository=".", llm=True))
+    assert error.value.status_code == 503
+    assert "high demand" in error.value.detail
+    assert "secret-token" not in error.value.detail

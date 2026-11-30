@@ -79,10 +79,14 @@ def analyze(request: AnalyzeRequest):
             status_code=504,
             detail="LLM provider request timed out. Retry or check provider availability.",
         ) from None
-    except LLMProviderError:
+    except LLMProviderError as error:
+        # safe_detail holds only the status and the provider's own error
+        # message, with the API key masked; never the raw response.
+        reason = getattr(error, "safe_detail", "")
         raise HTTPException(
             status_code=503,
-            detail="LLM provider is unavailable or returned an invalid response.",
+            detail="LLM provider is unavailable or returned an invalid response."
+            + (f" Reason: {reason}" if reason else ""),
         ) from None
 
 
