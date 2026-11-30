@@ -208,7 +208,7 @@ class LLMService:
                 if final_url.split("?")[0] != url.split("?")[0]:
                     redirected = urllib.parse.urlsplit(final_url)
                     response_shape += f", redirected to {redirected.netloc}{redirected.path}"
-                if len(raw) <= 32:
+                if len(raw) <= 8:
                     # Too short to hold a credential; shows bodies such as "OK".
                     response_shape += f", body {raw.decode('utf-8', 'replace')!r}"
                 data = _parse_completion_body(raw, encoding)
