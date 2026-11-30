@@ -1,0 +1,182 @@
+{
+  "experiment": "GADFPD Commit-Metadata CI Outcome Baseline",
+  "source_file": "E:\\Projects\\ReproLens\\data\\external\\gadfpd\\final_research_dataset_MASTER.csv",
+  "source_sha256": "b6a89418e39e6144f4ac71496256474c7bc27651e099557fe074d7798da1e73e",
+  "random_seed": 42,
+  "positive_labels": [
+    "errored",
+    "failed",
+    "failure",
+    "startup_failure"
+  ],
+  "negative_labels": [
+    "success"
+  ],
+  "excluded_labels": [
+    "",
+    "action_required",
+    "canceled",
+    "cancelled",
+    "passed",
+    "skipped"
+  ],
+  "leakage_columns_excluded": [
+    "conclusion",
+    "created_at",
+    "duration",
+    "run_started_at",
+    "status",
+    "updated_at"
+  ],
+  "feature_names": [
+    "event",
+    "head_branch",
+    "repo",
+    "additions",
+    "deletions",
+    "files_modified",
+    "msg_len",
+    "is_merge_int",
+    "num_parents",
+    "total_churn",
+    "time_since_last_commit",
+    "run_number",
+    "run_attempt",
+    "workflow_id"
+  ],
+  "categorical_features": [
+    "event",
+    "head_branch",
+    "repo"
+  ],
+  "numeric_features": [
+    "additions",
+    "deletions",
+    "files_modified",
+    "msg_len",
+    "is_merge_int",
+    "num_parents",
+    "total_churn",
+    "time_since_last_commit",
+    "run_number",
+    "run_attempt",
+    "workflow_id"
+  ],
+  "temporal_cutoff": "2026-04-04",
+  "train": {
+    "rows": 116858,
+    "positive": 7580,
+    "negative": 109278,
+    "positive_rate": 0.0649
+  },
+  "test": {
+    "rows": 29252,
+    "positive": 1362,
+    "negative": 27890,
+    "positive_rate": 0.0466
+  },
+  "repo_leakage": {
+    "train_repos": 32,
+    "test_repos": 31,
+    "shared_repos": 31,
+    "note": "31 repositories appear in both train and test partitions because a temporal split cannot isolate repositories completely. Models may exploit per-repo patterns learned during training."
+  },
+  "results": [
+    {
+      "model": "Majority-Class Baseline",
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "balanced_accuracy": 0.5,
+      "roc_auc": 0.5,
+      "pr_auc": 0.0466,
+      "confusion_matrix": [
+        [
+          27890,
+          0
+        ],
+        [
+          1362,
+          0
+        ]
+      ],
+      "predicted_positive": 0,
+      "actual_positive": 1362,
+      "test_total": 29252
+    },
+    {
+      "model": "Logistic Regression",
+      "precision": 0.0612,
+      "recall": 0.3429,
+      "f1": 0.1039,
+      "balanced_accuracy": 0.5431,
+      "roc_auc": 0.5907,
+      "pr_auc": 0.0653,
+      "confusion_matrix": [
+        [
+          20731,
+          7159
+        ],
+        [
+          895,
+          467
+        ]
+      ],
+      "predicted_positive": 7626,
+      "actual_positive": 1362,
+      "test_total": 29252
+    },
+    {
+      "model": "Decision Tree",
+      "precision": 0.1732,
+      "recall": 0.4993,
+      "f1": 0.2571,
+      "balanced_accuracy": 0.6914,
+      "roc_auc": 0.8111,
+      "pr_auc": 0.2494,
+      "confusion_matrix": [
+        [
+          24643,
+          3247
+        ],
+        [
+          682,
+          680
+        ]
+      ],
+      "predicted_positive": 3927,
+      "actual_positive": 1362,
+      "test_total": 29252
+    },
+    {
+      "model": "Random Forest",
+      "precision": 0.1593,
+      "recall": 0.4559,
+      "f1": 0.2361,
+      "balanced_accuracy": 0.6692,
+      "roc_auc": 0.8228,
+      "pr_auc": 0.2148,
+      "confusion_matrix": [
+        [
+          24612,
+          3278
+        ],
+        [
+          741,
+          621
+        ]
+      ],
+      "predicted_positive": 3899,
+      "actual_positive": 1362,
+      "test_total": 29252
+    }
+  ],
+  "limitations": [
+    "GADFPD has no runtime version, OS, dependency, or workflow-configuration columns.",
+    "conclusion is not root-cause labelled; failures include flaky tests, network errors, code defects, and environment mismatches indistinguishably.",
+    "Same repositories appear in both train and test partitions (temporal split cannot isolate repos).",
+    "Only 31 of 654 repositories have any failure-class run.",
+    "These results do NOT evaluate environment-induced failure prediction.",
+    "These results MUST NOT be compared directly against the 20-row ReproLens synthetic benchmark."
+  ]
+}

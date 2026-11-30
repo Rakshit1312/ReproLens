@@ -10,9 +10,8 @@ except ImportError as exc:
         "Install the api extra: pip install -e '.[api]'"
     ) from exc
 
-from reprolens.orchestrator import analyze_repository
-from reprolens.predictor import run_experiment
-from reprolens.model_comparison import compare_models
+from reprolens.orchestrator import RepositoryNotFoundError, analyze_repository
+from reprolens.export_static import models_payload
 from reprolens.services.llm_service import (
     LLMConfigurationError,
     LLMProviderError,
@@ -52,6 +51,8 @@ def analyze(request: AnalyzeRequest):
             use_sourcegraph=request.sourcegraph,
             use_llm=request.llm,
         )
+    except RepositoryNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
     except LLMConfigurationError:
         raise HTTPException(
             status_code=503,
@@ -79,19 +80,4 @@ def models():
     on the controlled benchmark.
     """
 
-    experiment = run_experiment()
-    cross_validation = compare_models()
-
-    return {
-        "dataset_size": experiment["dataset_size"],
-        "training_examples": experiment["training_examples"],
-        "test_examples": experiment["test_examples"],
-        "random_state": experiment["random_state"],
-        "evaluation_type": "controlled_holdout",
-        "warning": (
-            "Results are preliminary because the benchmark "
-            "contains only 20 controlled examples."
-        ),
-        "models": experiment["results"],
-        "cross_validation": cross_validation,
-    }
+    return models_payload()

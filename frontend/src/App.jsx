@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import {
   Activity,
@@ -31,15 +36,6 @@ import {
   Zap,
 } from "lucide-react";
 
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { CompatibilityStatus } from "./CompatibilityStatus.js";
 import {
   buildRuntimeComparisonRows,
@@ -47,6 +43,38 @@ import {
 } from "./runtimeComparison.js";
 
 const API = "/api";
+
+// Static deployment (GitHub Pages): read the analysis CI generated for the
+// deployed commit instead of calling the API.
+const STATIC_DATA = import.meta.env.VITE_STATIC_DATA === "true";
+const DATA_BASE = `${import.meta.env.BASE_URL}data`;
+
+async function fetchJson(url, label) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`${label} returned ${response.status}`);
+  }
+  return response.json();
+}
+
+async function fetchStaticData(llm) {
+  const meta = await fetchJson(`${DATA_BASE}/meta.json`, "Snapshot metadata").catch(
+    () => null
+  );
+  if (llm && !meta?.llm_snapshot) {
+    throw new Error(
+      "No LLM explanation was generated for this deployment."
+    );
+  }
+  const [analysisData, modelsData] = await Promise.all([
+    fetchJson(
+      `${DATA_BASE}/${llm ? "analysis-llm.json" : "analysis.json"}`,
+      "Analysis snapshot"
+    ),
+    fetchJson(`${DATA_BASE}/models.json`, "Models snapshot"),
+  ]);
+  return { analysisData, modelsData, meta };
+}
 
 const NAV = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -413,49 +441,59 @@ export default function App() {
 
   const [refreshing, setRefreshing] = useState(false);
 
-  async function loadData(llm = useLlm) {
-    try {
-      setError("");
-      setRefreshing(true);
+  const [snapshot, setSnapshot] = useState(null);
 
-      const [analysisResponse, modelsResponse] =
-        await Promise.all([
-          fetch(`${API}/analyze`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              repository: ".",
-              top_k: 5,
-              sourcegraph: false,
-              llm,
-            }),
+  const fetchData = useCallback(async (llm) => {
+    if (STATIC_DATA) {
+      return fetchStaticData(llm);
+    }
+    const [analysisResponse, modelsResponse] =
+      await Promise.all([
+        fetch(`${API}/analyze`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            repository: ".",
+            top_k: 5,
+            sourcegraph: false,
+            llm,
           }),
+        }),
 
-          fetch(`${API}/models`),
-        ]);
+        fetch(`${API}/models`),
+      ]);
 
-      if (!analysisResponse.ok) {
-        throw new Error(
-          `Analysis API returned ${analysisResponse.status}`
-        );
-      }
+    if (!analysisResponse.ok) {
+      throw new Error(
+        `Analysis API returned ${analysisResponse.status}`
+      );
+    }
 
-      if (!modelsResponse.ok) {
-        throw new Error(
-          `Models API returned ${modelsResponse.status}`
-        );
-      }
+    if (!modelsResponse.ok) {
+      throw new Error(
+        `Models API returned ${modelsResponse.status}`
+      );
+    }
 
-      const analysisData =
-        await analysisResponse.json();
+    const [analysisData, modelsData] =
+      await Promise.all([
+        analysisResponse.json(),
+        modelsResponse.json(),
+      ]);
 
-      const modelsData =
-        await modelsResponse.json();
+    return { analysisData, modelsData };
+  }, []);
 
+  const loadData = useCallback(async (llm) => {
+    try {
+      const { analysisData, modelsData, meta } =
+        await fetchData(llm);
+      setError("");
       setAnalysis(analysisData);
       setModels(modelsData);
+      setSnapshot(meta || null);
     } catch (err) {
       setError(
         err.message ||
@@ -465,11 +503,39 @@ export default function App() {
       setLoading(false);
       setRefreshing(false);
     }
-  }
+  }, [fetchData]);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    let active = true;
+
+    fetchData(false)
+      .then(({ analysisData, modelsData, meta }) => {
+        if (active) {
+          setError("");
+          setAnalysis(analysisData);
+          setModels(modelsData);
+          setSnapshot(meta || null);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err.message ||
+              "Unable to connect to ReproLens API."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [fetchData]);
 
   const score = Number(
     analysis?.prediction?.risk_score || 0
@@ -613,7 +679,11 @@ f1: Number(
 
               <button
                 className="secondary-button"
-                onClick={loadData}
+                onClick={() => {
+                  setError("");
+                  setRefreshing(true);
+                  void loadData(useLlm);
+                }}
               >
                 <RefreshCw
                   size={15}
@@ -873,13 +943,21 @@ f1: Number(
             onChange={(event) => {
               const enabled = event.target.checked;
               setUseLlm(enabled);
-              loadData(enabled);
+              setError("");
+              setRefreshing(true);
+              void loadData(enabled);
             }}
           />
           <span>
-            <strong>Generate an LLM explanation</strong>
+            <strong>
+              {STATIC_DATA
+                ? "Show the CI-generated LLM explanation"
+                : "Generate an LLM explanation"}
+            </strong>
             <small>
-              Uses the configured provider and repository evidence.
+              {STATIC_DATA
+                ? "Validated explanation produced by the deployment pipeline for this commit."
+                : "Uses the configured provider and repository evidence."}
             </small>
           </span>
         </label>
@@ -2042,6 +2120,20 @@ f1: Number(
           </div>
 
           <div className="topbar-actions">
+            {STATIC_DATA && snapshot && (
+              <a
+                className="search-pill"
+                href={snapshot.run_url || undefined}
+                target="_blank"
+                rel="noreferrer"
+                title={`Generated ${snapshot.generated_at}`}
+              >
+                <span>
+                  CI snapshot · commit{" "}
+                  {(snapshot.commit || "local").slice(0, 7)}
+                </span>
+              </a>
+            )}
             <button
               className="search-pill"
               onClick={() =>

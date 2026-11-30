@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 
 @dataclass
@@ -12,6 +12,11 @@ class Evidence:
 class Field:
     value: Any = None
     evidence: list[Evidence] = field(default_factory=list)
+    # Every (value, source) pair recorded for this field, in extraction order.
+    # Not serialised: conflicting values are exported via Fingerprint.conflicts.
+    alternatives: list[tuple[Any, str]] = field(
+        default_factory=list, repr=False, compare=False
+    )
 
     def to_dict(self):
         return {

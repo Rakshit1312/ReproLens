@@ -1,0 +1,34 @@
+.git
+.github
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.tox
+.nox
+__pycache__
+*.py[cod]
+.venv
+venv
+env
+site-packages
+node_modules
+frontend
+tests
+scripts
+docs
+build
+dist
+out
+target
+.next
+coverage
+*.egg-info
+.env
+.env.*
+.DS_Store
+reprolens-report*.json
+ci-fingerprint.json
+# Research datasets are not needed at runtime; the model trains on
+# data/experiments/environment_failures.csv only.
+data/external
+data/evaluation

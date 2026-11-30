@@ -1,0 +1,1309 @@
+\documentclass[12pt,onecolumn,draftclsnofoot]{IEEEtran}
+
+\usepackage[a4paper,margin=1in]{geometry}
+
+\usepackage{times,graphicx,amsmath,amssymb,booktabs,cite,url}
+
+\usepackage[ruled,linesnumbered]{algorithm2e}
+
+\usepackage{array}
+
+\usepackage{longtable}
+
+\usepackage{enumitem}
+
+\usepackage{microtype}
+
+\title{ReproLens: An AI-Assisted DevOps Framework for Environment-Aware CI
+Failure Prediction and Evidence-Grounded Diagnosis}
+
+\author{Group XX: Name 1 (Roll No.), Name 2 (Roll No.), Name 3 (Roll No.),
+Naveen Singh/Kiran Khatter\\
+School of Engineering \& Technology, BML Munjal University}
+
+\begin{document}
+
+\maketitle
+
+% ── Abstract ──────────────────────────────────────────────────────────────────
+% Target: 200–250 words.
+\begin{abstract}
+Continuous Integration (CI) systems validate software changes through automated
+build and test workflows.
+Their reliability depends not only on source-code correctness but also on the
+execution environment, including runtime versions, dependencies, operating
+systems, configuration, and available resources.
+A change that succeeds locally may fail in CI when these conditions differ.
+This paper presents ReproLens, an AI-assisted DevOps framework that extracts
+development-to-CI environment fingerprints from repository metadata and CI
+configuration, compares them through mismatch and compatibility features, applies
+a machine-learning risk classifier, and retrieves relevant repository evidence for
+evidence-grounded diagnosis.
+An initial evaluation used a controlled benchmark of 20 labelled examples pairing
+environment-induced failures with matched non-failures.
+On a stratified 75/25 holdout containing five test examples, a depth-limited
+Decision Tree achieved 100\,\% accuracy, precision, recall, and F1-score, while
+Logistic Regression and Random Forest each achieved 80\,\% accuracy and 67\,\%
+F1-score.
+Because the benchmark is synthetic and small, these results demonstrate pipeline
+feasibility rather than generalisable real-world predictive performance.
+A separate external experiment was conducted on 146,110 labelled GitHub Actions
+runs from the GADFPD dataset, using 14 commit-and-workflow metadata features in
+a chronological 80/20 holdout.
+This experiment measures general CI outcome prediction, not environment-induced
+failure prediction; GADFPD contains neither environment fingerprints nor
+root-cause labels.
+On that task, Decision Tree achieved the best F1-score (0.26) and balanced
+accuracy (0.69), while Random Forest achieved the best ROC-AUC (0.82).
+The paper presents the architecture, both evaluations, their limitations, and the
+experiments required before deployment in production CI workflows.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Continuous Integration, DevOps, Environment Fingerprinting, Compatibility
+Analysis, Failure Prediction, Retrieval-Augmented Generation, Software Repository
+Mining, Explainable AI.
+\end{IEEEkeywords}
+
+\noindent\textbf{Overleaf Project Link:}
+\url{PASTE-YOUR-OVERLEAF-PROJECT-LINK-HERE}
+
+% ── Section I: Introduction ───────────────────────────────────────────────────
+\section{Introduction}
+
+Continuous Integration (CI) is a software development practice in which code
+changes are integrated frequently and validated through automated build and test
+workflows.
+By shortening the interval between a change and its validation, CI helps teams
+discover integration defects earlier.
+In practice, however, a CI run can fail for reasons that are not visible from the
+source-code change alone.
+A local build may succeed while the corresponding CI job fails because the two
+environments do not provide the same runtime, dependency versions,
+operating-system behaviour, configuration, or computational resources.
+
+This problem matters because modern software projects depend on layered toolchains.
+A repository may specify a language version in one file, dependencies in another,
+and a CI runtime in a workflow definition.
+A developer's machine may also contain globally installed tools or cached packages
+that are absent from a clean CI runner.
+As a result, a successful local execution does not guarantee that the same project
+will behave identically in CI.
+Conversely, the existence of an environment difference does not automatically imply
+a failure.
+A newer patch version, a different but compatible operating system image, or an
+unused package may have no adverse effect.
+An effective analysis must therefore distinguish a raw difference from a meaningful
+compatibility risk.
+
+Prior empirical studies have examined CI build outcomes, build-failure causes, and
+fault localisation.
+Rausch \textit{et al.} analysed failures in Java-based open-source CI workflows
+and identified recurring failure categories, including test and
+infrastructure-related problems~\cite{rausch2017}.
+Islam and Zibran studied factors associated with CI build outcomes across a large
+set of open-source projects~\cite{islam2017}.
+More recent work has examined GitHub Actions failures specifically.
+Zheng \textit{et al.} manually analysed 375 failed workflow executions from
+260 Java projects and developed a taxonomy of failure causes~\cite{zheng2026}.
+Fault-localisation approaches such as UniLoc demonstrate the value of examining
+both source code and build scripts when diagnosing CI failures~\cite{hassan2023}.
+These studies establish that CI failures are heterogeneous and that build
+configuration and workflow context matter.
+
+A related line of research predicts CI build outcomes from historical build and
+change information.
+Saidani \textit{et al.} used evolutionary search to construct CI build-failure
+prediction models~\cite{saidani2020}.
+Chen \textit{et al.} proposed BUILDFAST, a history-aware approach that uses prior
+build outcomes and change metadata for fast feedback~\cite{chen2020buildfast}.
+Recent industrial work has also investigated machine-learning-based failure
+prediction after collective changes and has highlighted the importance of realistic
+temporal evaluation~\cite{ozdemir2026}.
+Practitioners at Atlassian have reported that class imbalance, concept drift, and
+the absence of root-cause labels are among the most significant challenges when
+deploying CI failure-prediction systems in
+industry~\cite{hong2024atlassian}.
+These approaches motivate predictive assistance, but ReproLens focuses on a
+narrower signal: the structured difference between a development environment and
+the environment declared for CI.
+Its purpose is not to replace conventional build prediction or static analysis.
+Instead, it investigates whether explicit environment mismatch and compatibility
+information can provide useful early risk signals.
+
+ReproLens addresses this problem through a pipeline that extracts environment
+information, constructs comparable fingerprints, derives mismatch and compatibility
+features, estimates failure risk, and retrieves repository evidence to support
+diagnosis.
+The system is designed around four principles.
+First, environment information should retain provenance so that a user can inspect
+where a value came from.
+Second, differences and compatibility should be represented separately.
+Third, prediction and explanation should remain distinct: a classifier estimates
+risk, while retrieval and language-model components help explain the evidence.
+Fourth, uncertainty should be preserved rather than silently converted into a
+positive or negative compatibility claim.
+
+The central research question is: \textit{Can structured representations of
+development-to-CI environment differences act as predictive signals for
+environment-induced CI failures, while repository evidence supports the
+interpretation of the resulting risk assessment?}
+
+The project makes four contributions:
+
+\begin{enumerate}[leftmargin=*]
+
+  \item An environment-fingerprinting workflow that collects runtime, dependency,
+        operating-system, configuration, and resource information from repositories,
+        local environments, and CI definitions while retaining provenance.
+
+  \item A compatibility-aware feature representation that distinguishes the
+        presence of a mismatch from whether the corresponding requirement appears
+        compatible.
+
+  \item A prototype prediction pipeline that compares interpretable
+        machine-learning models with a rule-based baseline on a controlled
+        benchmark, together with a separate external experiment on 146,110 GitHub
+        Actions runs measuring general CI outcome prediction from commit-and-workflow
+        metadata.
+
+  \item An evidence-oriented diagnosis architecture that separates risk estimation
+        from repository retrieval and language-model explanation.
+
+\end{enumerate}
+
+The reported controlled experiment is deliberately limited.
+The benchmark contains 20 controlled examples, with 10 environment-induced failures
+and 10 non-failures.
+A stratified 75/25 split therefore produces a test set of only five examples.
+The Decision Tree's perfect score on that split must not be interpreted as evidence
+of production-level accuracy.
+The experiment is a feasibility check for the feature and modelling pipeline.
+Larger, independently labelled datasets and repeated project-level or time-based
+evaluation are necessary before stronger conclusions can be drawn.
+The separate external GADFPD experiment uses a much larger labelled set of real
+workflow runs; however, because GADFPD lacks environment fingerprints and
+root-cause labels, its results address general CI outcome prediction rather than
+environment-induced failure prediction.
+The two experiments are therefore not directly comparable.
+
+The remainder of the paper is organised as follows.
+Section~II reviews CI failure research, build-outcome prediction, fault
+localisation, retrieval-augmented generation, and environment reproducibility.
+Section~III defines the problem and assumptions.
+Section~IV describes the ReproLens architecture and workflow.
+Section~V documents the experimental setup for both experiments.
+Section~VI reports the measured results.
+Section~VII discusses implications and validity threats, and
+Section~VIII concludes with future work.
+
+% ── Section II: Related Work ──────────────────────────────────────────────────
+\section{Related Work}
+
+\subsection{Continuous Integration and Build Failures}
+
+CI research has repeatedly shown that build failures arise from multiple sources.
+Rausch \textit{et al.} studied build failures in Java-based open-source projects
+and identified recurring categories, including test failures and
+infrastructure-related problems~\cite{rausch2017}.
+Their analysis is relevant because it demonstrates that a failed build is not a
+single, uniform event.
+Islam and Zibran examined millions of builds across open-source projects and
+investigated factors associated with build outcomes, including project and process
+characteristics~\cite{islam2017}.
+Such work provides a foundation for understanding failure patterns, but does not
+specifically model paired local and CI environment fingerprints.
+
+Research on build duration and CI reliability also highlights operational factors.
+Ghaleb \textit{et al.} investigated the relationship between CI build durations and
+build breakages, finding that long-running builds are more frequently associated
+with breakages~\cite{taher2023}.
+These findings motivate the inclusion of resource and configuration signals in
+environment analysis.
+Huang \textit{et al.} examined build failures in CI that are unrelated to the
+triggering patch and found that a substantial proportion of failures cannot be
+attributed to the developer's most recent change~\cite{huang2026unrelated}.
+This finding is directly relevant to ReproLens: it underscores that not every CI
+failure is caused by source-code changes, and that environment conditions represent
+an independent failure source requiring separate analysis.
+
+Recent studies have expanded the evidence base for contemporary CI platforms.
+Zheng \textit{et al.} examined GitHub Actions workflow failures through manual
+analysis and developer survey responses~\cite{zheng2026}.
+Their work is particularly relevant to ReproLens because it distinguishes
+project-related causes from workflow-related causes, including environment and
+configuration issues.
+In the replication package inspected for this project, 375 failed jobs were
+manually labelled; 48 were categorised as environment/configuration-related.
+This subset is potentially useful for future diagnosis and taxonomy evaluation.
+It is not a pass/fail training dataset, because the sampled records are failed
+jobs rather than paired successful and unsuccessful executions.
+
+\subsection{Prediction of CI Outcomes}
+
+Predicting build outcomes can reduce wasted computation and help developers
+prioritise investigation.
+Saidani \textit{et al.} proposed a search-based approach using multi-objective
+genetic programming to predict CI build failures~\cite{saidani2020}.
+Chen \textit{et al.} introduced BUILDFAST, which incorporates historical build
+outcomes and change metadata to generate fast and cost-effective
+feedback~\cite{chen2020buildfast}.
+Islam and Zibran's large-scale empirical analysis also identifies historical and
+process-related factors associated with build results~\cite{islam2017}.
+More recent industrial work by {\"O}zdemir \textit{et al.} evaluates
+machine-learning approaches for failure prediction after collective changes and
+discusses the implications of chronological rather than purely random data
+splitting~\cite{ozdemir2026}.
+Hong \textit{et al.} reported that practitioners at Atlassian consider class
+imbalance, the lack of root-cause labels, and concept drift to be the primary
+obstacles to deploying CI failure prediction in
+production~\cite{hong2024atlassian}.
+
+These studies differ from ReproLens in their feature emphasis and evaluation
+context.
+ReproLens uses a compact set of environment-derived features: runtime, dependency,
+operating-system, configuration, and resource mismatch and compatibility indicators.
+This design is intended to make the risk signal interpretable and directly
+actionable by a developer comparing local and CI execution contexts.
+The current experiment does not establish that these features outperform historical
+build metrics.
+It only tests whether the prototype can learn from a controlled set of environment
+perturbations.
+
+\subsection{Fault Localisation and Failure Diagnosis}
+
+Prediction answers whether a build may fail; diagnosis attempts to explain why.
+UniLoc, proposed by Hassan \textit{et al.}, localises CI faults across source code
+and build scripts without assuming in advance whether the failure is a test failure
+or a build-script failure~\cite{hassan2023}.
+This is important because workflow definitions and build configuration can be as
+relevant as application source code.
+Zheng \textit{et al.} provide a complementary empirical taxonomy of GitHub Actions
+failure causes~\cite{zheng2026}.
+Huang \textit{et al.} further show that separating patch-related from patch-unrelated
+failures is necessary for accurate root-cause attribution~\cite{huang2026unrelated}.
+Together, these works support the need for repository-aware analysis rather than a
+classifier that returns only a binary label.
+
+ReproLens uses retrieval to connect a prediction to relevant repository artefacts,
+such as dependency manifests, runtime declarations, Dockerfiles, and CI workflow
+files.
+The retrieved evidence is intended to make a diagnosis inspectable.
+Retrieval does not itself prove causality: a relevant configuration file may provide
+context without demonstrating that a particular mismatch caused a specific failed
+run.
+The system therefore treats retrieved passages as supporting evidence, not as a
+substitute for controlled reproduction or log-based confirmation.
+
+\subsection{Retrieval-Augmented Generation}
+
+Retrieval-augmented generation (RAG) combines parametric language models with an
+external retrieval mechanism.
+Lewis \textit{et al.} introduced a general RAG formulation in which a model
+conditions its output on retrieved non-parametric knowledge~\cite{lewis2020}.
+Dense Passage Retrieval by Karpukhin \textit{et al.} showed how learned dense
+representations can retrieve passages relevant to a query~\cite{karpukhin2020}.
+Sentence-BERT provides sentence embeddings that can be used for semantic similarity
+and retrieval tasks~\cite{reimers2019}.
+
+For software repositories, retrieval can help a language model ground an
+explanation in project-specific files rather than relying only on its pretrained
+parameters.
+ReproLens includes a lexical retrieval baseline and an optional embedding-based
+retriever backed by a local Ollama-compatible embedding service.
+The architecture keeps retrieval optional and separates retrieved evidence from the
+prediction model.
+No claim is made here that semantic retrieval has achieved a measured accuracy
+advantage over lexical retrieval; a retrieval-quality evaluation remains future
+work.
+
+\subsection{Environment Reproducibility and Containers}
+
+Reproducible execution environments are a long-standing concern in software
+engineering.
+Dependency declarations, runtime pinning, container images, and CI configuration
+can reduce accidental differences between development and automation environments.
+Docker provides a mechanism for packaging applications and their dependencies into
+images, but containerisation alone does not guarantee reproducibility: base images,
+external services, package registries, mutable tags, host resources, and workflow
+configuration can still change.
+
+ReproLens does not attempt to prove that two environments are identical.
+Instead, it extracts a partial representation from available declarations and
+observations, then reports differences and compatibility indicators.
+This distinction is important because repository metadata is incomplete by nature.
+A manifest may omit globally installed tools, environment variables may be
+unavailable, and a CI workflow may install software dynamically.
+The system therefore retains unknown values and provenance rather than treating
+missing evidence as a match.
+
+\subsection{Positioning of ReproLens}
+
+Table~\ref{tab:related} summarises representative work and the relationship to this
+project.
+The comparison is conceptual, not a head-to-head performance evaluation.
+
+\begin{table*}[t]
+\centering
+\caption{Representative related work and ReproLens positioning}
+\label{tab:related}
+\small
+\begin{tabular}{p{2.5cm}p{2.2cm}p{3.9cm}p{4.1cm}}
+\toprule
+\textbf{Study} & \textbf{Primary focus} & \textbf{Evidence or method}
+  & \textbf{Relationship to ReproLens}\\
+\midrule
+Rausch \textit{et al.}~\cite{rausch2017}
+  & CI build-failure causes
+  & Empirical analysis of Java OSS CI workflows
+  & Establishes heterogeneous failure categories; ReproLens focuses on environment
+    differences.\\[2pt]
+Islam and Zibran~\cite{islam2017}
+  & Factors in CI outcomes
+  & Large-scale mining of CI build histories
+  & Motivates predictive analysis; ReproLens uses environment-derived features.\\[2pt]
+Chen \textit{et al.}~\cite{chen2020buildfast}
+  & Build outcome prediction
+  & History-aware build outcome prediction (BUILDFAST)
+  & Demonstrates metadata-driven prediction; ReproLens investigates
+    compatibility-aware environment inputs.\\[2pt]
+Saidani \textit{et al.}~\cite{saidani2020}
+  & CI build-failure prediction
+  & Evolutionary search and predictive modelling
+  & Demonstrates prediction approaches; ReproLens investigates
+    compatibility-aware inputs.\\[2pt]
+Hassan \textit{et al.}~\cite{hassan2023}
+  & CI fault localisation
+  & Joint analysis of source code and build scripts
+  & Motivates repository-aware diagnosis and evidence retrieval.\\[2pt]
+Zheng \textit{et al.}~\cite{zheng2026}
+  & GitHub Actions failure taxonomy
+  & Manual analysis of 375 failures and developer survey
+  & Provides contemporary failure taxonomy; environment labels may support future
+    diagnosis evaluation.\\[2pt]
+Hong \textit{et al.}~\cite{hong2024atlassian}
+  & Industrial CI prediction
+  & Practitioner survey at Atlassian
+  & Highlights deployment challenges: class imbalance, concept drift, missing
+    root-cause labels.\\[2pt]
+Lewis \textit{et al.}~\cite{lewis2020}
+  & Retrieval-augmented generation
+  & Language model combined with retrieved passages
+  & Provides the conceptual basis for evidence-grounded explanations.\\[2pt]
+Parry \textit{et al.}~\cite{parry2023}
+  & Flaky-test detection
+  & Reruns combined with machine learning
+  & Shows that execution conditions affect test outcomes; ReproLens targets
+    broader environment compatibility.\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+% ── Section III: Background and Problem Formulation ───────────────────────────
+\section{Background and Problem Formulation}
+
+Let a software repository be denoted by $R$, a developer environment by $E_d$, and
+the CI execution environment declared by workflow configuration by $E_c$.
+The goal is to extract comparable environment representations from the repository
+and the available environment descriptions.
+A fingerprint is a structured collection of values and metadata:
+
+\begin{equation}
+F(E) = \{(v_i, s_i, q_i)\}_{i=1}^{n},
+\label{eq:fingerprint}
+\end{equation}
+
+where $v_i$ is an extracted value, $s_i$ is its source or provenance, and $q_i$ is
+a confidence or evidence indicator.
+Examples include a Python version declared in a project configuration file, a
+Node.js version specified in a CI workflow, or the operating system of a runner.
+
+The comparison function produces both mismatch and compatibility information:
+
+\begin{equation}
+D(F(E_d),F(E_c)) = (\mathbf{m},\mathbf{k},\mathbf{u}),
+\label{eq:diff}
+\end{equation}
+
+where $\mathbf{m}$ contains mismatch indicators, $\mathbf{k}$ contains
+compatibility indicators, and $\mathbf{u}$ records unknown or unavailable
+comparisons.
+This representation avoids equating difference with incompatibility.
+For example, two runtime versions may differ but still satisfy a declared version
+range.
+Similarly, a missing value should not be interpreted as evidence that environments
+match.
+
+The prediction task is to estimate an environment-induced failure label
+$y \in \{0,1\}$ from a feature vector $\mathbf{x}$ derived from the comparison:
+
+\begin{equation}
+\hat{p} = f_{\theta}(\mathbf{x}), \qquad
+\hat{y} = \mathbb{I}(\hat{p} \geq \tau),
+\label{eq:prediction}
+\end{equation}
+
+where $f_{\theta}$ is a learned model, $\hat{p}$ is its estimated risk score,
+$\tau$ is a decision threshold, and $\mathbb{I}$ is the indicator function.
+In the current prototype, the model comparison uses classifier outputs and a fixed
+class decision; threshold calibration is not claimed as experimentally validated.
+
+The scope is deliberately narrower than general CI failure prediction.
+The target is a failure associated with an environment perturbation under a
+controlled setup.
+Failures caused solely by application logic, flaky tests, unavailable third-party
+services, invalid credentials, or transient infrastructure may not be predictable
+from the current feature set.
+The problem is therefore one of risk estimation from partial environment evidence,
+not universal CI failure prediction.
+
+% ── Section IV: Proposed Methodology ─────────────────────────────────────────
+\section{Proposed Methodology}
+
+\subsection{System Overview}
+
+ReproLens is organised as a sequence of modules: environment extraction, fingerprint
+normalisation, environment comparison, compatibility assessment, prediction,
+evidence retrieval, and explanation.
+The workflow is exposed through a command-line interface and a FastAPI service,
+with a React dashboard for presenting analysis results.
+The architecture is modular so that a user can run deterministic fingerprinting and
+prediction without requiring an external language model or retrieval service.
+
+\begin{figure}[t]
+\centering
+\fbox{\begin{minipage}{0.94\columnwidth}
+\centering
+\textbf{Repository + Local Environment + CI Workflow}\\[2mm]
+$\Downarrow$\\
+\textbf{Environment Extractor}\\
+Repository manifests, runtime metadata, CI configuration\\[2mm]
+$\Downarrow$\\
+\textbf{Fingerprint Normalisation and Provenance}\\[2mm]
+$\Downarrow$\\
+\textbf{Environment Diff + Compatibility Analysis}\\
+Mismatch features \quad Compatibility features \quad Unknowns\\[2mm]
+$\Downarrow$\\
+\textbf{Risk Predictor}\\
+Logistic Regression / Decision Tree / Random Forest / Rule baseline\\[2mm]
+$\Downarrow$\\
+\textbf{Evidence Retrieval and Explanation}\\
+Lexical retrieval / optional embedding retrieval / LLM prompt\\[2mm]
+$\Downarrow$\\
+\textbf{CLI + FastAPI + React Dashboard}
+\end{minipage}}
+\caption{Logical ReproLens processing pipeline. The figure shows module
+relationships rather than measured execution latency.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Environment Fingerprinting}
+
+The extractor reads environment-related information from repository files and the
+available local environment.
+The supported sources include common project manifests and runtime declarations,
+such as \texttt{pyproject.toml}, \texttt{package.json}, \texttt{.nvmrc}, Maven
+configuration, Dockerfiles, development-container configuration, and GitHub Actions
+workflow files.
+The extraction stage also considers workflow setup actions and runner declarations
+where available.
+
+Each extracted value is associated with its source.
+This is important because the same property may be declared in multiple places.
+For example, a Node.js version may be present in \texttt{.nvmrc},
+\texttt{package.json}, and a CI workflow.
+Conflicting declarations should be visible to the user rather than silently resolved
+without explanation.
+The extractor's output is therefore a structured fingerprint with provenance and
+confidence metadata.
+
+Fingerprinting is necessarily partial.
+Some values are declared but not installed; others are installed globally but not
+recorded in repository files.
+Secrets are not extracted as values.
+Dynamic setup commands may also prevent static analysis from recovering the exact
+runtime state.
+ReproLens treats unavailable information as unknown and does not infer a match from
+absence.
+
+\subsection{Mismatch and Compatibility Features}
+
+The comparison stage normalises values and computes indicators for five feature
+families:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Runtime:} whether the relevant language or runtime versions differ
+        and whether the declared requirement appears satisfied.
+  \item \textbf{Dependencies:} whether dependency declarations or resolved versions
+        differ, subject to the available metadata.
+  \item \textbf{Operating system:} whether the local and CI operating-system
+        contexts differ and whether a known platform constraint is violated.
+  \item \textbf{Configuration:} whether relevant environment or workflow
+        configuration differs.
+  \item \textbf{Resources:} whether available or declared resources appear
+        insufficient for the workload.
+\end{itemize}
+
+For each family, ReproLens creates a mismatch feature and a corresponding
+compatibility feature.
+The resulting vector contains ten values:
+
+\begin{equation}
+\mathbf{x} =
+[m_r,m_d,m_o,m_c,m_s,
+ k_r,k_d,k_o,k_c,k_s],
+\label{eq:features}
+\end{equation}
+
+where subscripts $r,d,o,c,s$ denote runtime, dependency, operating system,
+configuration, and resources respectively.
+A mismatch indicator describes whether a difference was detected.
+A compatibility indicator describes whether the available evidence suggests that the
+relevant requirement is satisfied.
+These features are not interchangeable.
+A difference can be compatible, while an unknown compatibility value must remain
+unknown rather than being treated as a failure.
+
+\subsection{Compatibility Aggregation}
+
+The compatibility module aggregates individual checks into an overall status.
+It preserves unknown states when evidence is insufficient.
+This prevents a common analytical error: converting missing metadata into a false
+assertion that two environments are compatible.
+The aggregation is designed to provide an interpretable summary while retaining the
+underlying feature-level evidence.
+
+\subsection{Prediction Models}
+
+The prototype compares three supervised classifiers and one rule-based baseline.
+Logistic Regression provides a simple linear baseline.
+A Decision Tree with a maximum depth of four supports interpretable decision paths
+and can represent limited feature interactions.
+Random Forest uses an ensemble of estimators over bootstrapped feature subsets.
+The rule-based baseline predicts an environment-induced failure when any mismatch
+is detected, any compatibility flag indicates incompatibility, or resources are
+insufficient.
+
+The rule-based baseline is intentionally simple.
+It tests whether a manually specified rule can identify all controlled positive
+cases, but it may over-predict failure when a harmless difference is present.
+The learned models provide a comparison against this hand-authored decision rule.
+Because the benchmark is small, the results should be treated as exploratory and
+should not be used to select a production model.
+
+\subsection{Evidence Retrieval and LLM-Assisted Explanation}
+
+After prediction, the diagnosis stage retrieves relevant repository content.
+The current implementation includes a lexical retrieval baseline and an optional
+embedding-based retriever using an Ollama-compatible embedding service.
+Candidate evidence may include dependency manifests, runtime declarations,
+Dockerfiles, and CI workflow definitions.
+Retrieval is used to provide context for an explanation, not to alter the
+classifier's prediction.
+
+The LLM service constructs a prompt from the structured analysis and retrieved
+repository evidence.
+The intended output is a concise explanation that identifies the observed mismatch,
+cites the relevant repository artefacts, distinguishes confirmed facts from
+uncertain inferences, and suggests a verification step.
+The prompt is designed to discourage unsupported claims and to keep the model
+grounded in retrieved material.
+The architecture supports OpenAI-compatible and Ollama endpoints; however, live
+end-to-end LLM explanation quality was not measured as part of the reported
+experiment.
+The paper therefore describes this as an implemented integration path, not a
+validated diagnostic-performance result.
+
+\subsection{Orchestration and Interfaces}
+
+An orchestrator coordinates fingerprint extraction, comparison, prediction,
+retrieval, and explanation.
+The CLI supports fingerprinting and repository analysis, while the FastAPI
+application exposes health, analysis, and model-information endpoints.
+A React dashboard presents the analysis in a user-facing form.
+These interfaces make the pipeline accessible without coupling the core analysis
+logic to a particular front end.
+
+The project also contains CI workflows for automated checks and a Docker
+configuration for packaging the application.
+A local Docker image build and container invocation were verified during development.
+This local verification is distinct from a successful hosted GitHub Actions run, a
+published container registry image, or a deployed service.
+Those external deployment outcomes are not claimed in this paper.
+
+\begin{algorithm}[t]
+\caption{Environment-aware CI risk analysis in ReproLens}
+\label{alg:reprolens}
+\KwIn{Repository $R$, local environment $E_d$, CI configuration $C$}
+\KwOut{Risk estimate $\hat{p}$, compatibility report $K$, evidence set $Z$}
+$F_d \leftarrow \textsc{Fingerprint}(R,E_d)$\;
+$F_c \leftarrow \textsc{Fingerprint}(R,C)$\;
+$(\mathbf{m},\mathbf{k},\mathbf{u}) \leftarrow \textsc{Compare}(F_d,F_c)$\;
+$\mathbf{x} \leftarrow \textsc{BuildFeatures}(\mathbf{m},\mathbf{k})$\;
+$K \leftarrow \textsc{AggregateCompatibility}(\mathbf{m},\mathbf{k},\mathbf{u})$\;
+$\hat{p} \leftarrow \textsc{PredictRisk}(\mathbf{x})$\;
+$Z \leftarrow \textsc{RetrieveEvidence}(R,\mathbf{m},\mathbf{k})$\;
+$A \leftarrow \textsc{BuildGroundedExplanation}(\hat{p},K,Z)$\;
+\Return $(\hat{p},K,Z,A)$\;
+\end{algorithm}
+
+% ── Section V: Experimental Setup ────────────────────────────────────────────
+\section{Experimental Setup}
+
+This paper reports two separate experiments.
+Experiment~A uses the controlled ReproLens benchmark to evaluate the
+environment-aware prediction pipeline.
+Experiment~B is an external experiment on the GADFPD dataset measuring general CI
+outcome prediction from commit-and-workflow metadata; it does not evaluate
+environment-induced failure prediction.
+The two experiments use different datasets, different feature sets, and different
+evaluation protocols.
+Their results must not be combined or compared directly.
+
+\subsection{Experiment A: Controlled Benchmark}
+
+\subsubsection{Dataset}
+
+The controlled benchmark is stored in
+\texttt{data/experiments/environment\_failures.csv}.
+It contains 20 labelled examples: 10 environment-induced failures and 10
+non-failures.
+The examples were constructed under controlled conditions, with paired variants
+designed to alter an environment condition while keeping the project context
+controlled.
+The labels are therefore known by construction.
+This makes the dataset suitable for testing whether the extraction, feature
+construction, and prediction pipeline behaves as intended, but not for estimating
+performance on naturally occurring CI workloads.
+
+The feature vector contains the ten mismatch and compatibility features defined in
+Equation~\ref{eq:features}.
+The dataset covers runtime, dependency, operating-system, configuration, and
+resource conditions.
+It does not represent the full range of CI failure causes, and its small size limits
+the statistical meaning of the measured metrics.
+
+\subsubsection{Training and Test Protocol}
+
+The experiment used a stratified 75/25 train-test split with
+\texttt{random\_state=42}.
+This produced 15 training examples and five test examples.
+The test set contained three non-environment-failure examples and two
+environment-induced failures.
+Stratification preserved the class proportions as far as possible for this small
+sample.
+No claim of independent project-level generalisation is made.
+
+The evaluated models were:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Logistic Regression} with default regularisation.
+  \item \textbf{Decision Tree} with \texttt{max\_depth=4}.
+  \item \textbf{Random Forest} with \texttt{n\_estimators=100},
+        \texttt{max\_depth=5}, \texttt{random\_state=42}.
+  \item \textbf{Rule-Based Baseline}: predicts failure when any mismatch or
+        incompatibility indicator is active.
+\end{itemize}
+
+The same holdout examples were used for the reported comparison.
+Cross-validation functionality exists in the project, but no cross-validation
+scores are included in the verified results reported here.
+
+\subsubsection{Metrics}
+
+Accuracy, precision, recall, and F1-score were used.
+For the positive class (environment-induced failure), precision is the proportion
+of predicted failures that were actual failures, recall is the proportion of actual
+failures detected, and F1 is the harmonic mean of precision and recall:
+
+\begin{equation}
+F_1 = 2 \cdot \frac{P \cdot R}{P+R},
+\label{eq:f1}
+\end{equation}
+
+where $P$ is precision and $R$ is recall.
+Confusion matrices are reported in the order $[[TN,FP],[FN,TP]]$.
+Because the test set contains only five examples, a single changed prediction
+alters accuracy by 20 percentage points.
+Metric values must therefore be interpreted as descriptive outcomes on this
+particular split.
+
+% ── Experiment B ──────────────────────────────────────────────────────────────
+\subsection{Experiment B: External GADFPD Baseline}
+
+\subsubsection{Purpose and scope}
+
+Experiment~B measures whether commit-and-workflow metadata can predict general CI
+outcome (success vs.\ failure) on real GitHub Actions runs.
+It does \emph{not} evaluate environment-induced failure prediction.
+GADFPD contains no runtime version, OS, runner label, dependency declaration, or
+workflow-configuration features, and its failure labels carry no root-cause
+information.
+This experiment therefore provides a separate reference point for metadata-based
+prediction; it does not validate or extend ReproLens's environment-aware
+prediction.
+
+\subsubsection{Dataset and filtering}
+
+The source dataset is the GADFPD master CSV~\cite{gadfpd2026}
+(DOI:~10.17632/mggwn7rj9f.1; SHA-256:
+\texttt{b6a894...da1e73e};\footnote{Full hash:
+\texttt{b6a89418e39e6144f4ac71496256474c7bc27651e099557fe074d7798da1e73e}.}
+185.6\,MB).
+The complete 303,079-row file was downloaded and locally audited.
+
+\begin{table}[h]
+\centering
+\caption{GADFPD filtering summary (Experiment B)}
+\label{tab:gadfpd_filter}
+\begin{tabular}{lr}
+\toprule
+\textbf{Filter stage} & \textbf{Rows}\\
+\midrule
+Source file total         & 303,079\\
+GitHub Actions rows (event not empty)  & 189,463\\
+After label filter (positive + negative) & 146,110\\
+With valid \texttt{timestamp\_raw}       & 146,110\\
+\midrule
+Positive class            & 8,942 (6.12\,\%)\\
+Negative class            & 137,168 (93.88\,\%)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The 113,616 rows whose \texttt{event} column is empty are TravisTorrent legacy
+records with a different CI platform and missing metadata; they were excluded.
+Among the remaining 189,463 GitHub Actions rows, the following labels were used:
+\textit{positive class} --- \texttt{failure}, \texttt{failed}, \texttt{errored},
+\texttt{startup\_failure} (8,942 rows combined);
+\textit{negative class} --- \texttt{success} only (137,168 rows).
+Labels \texttt{skipped}, \texttt{cancelled}, \texttt{canceled}, \texttt{passed},
+\texttt{action\_required}, and empty were excluded.
+Only 31 of 654 repositories in the GHA partition have any failure-class run.
+
+\subsubsection{Temporal distribution and cutoff selection}
+
+The \texttt{timestamp\_raw} column (the commit timestamp) was used as the temporal
+key.
+It is complete across all 146,110 rows.
+Both the 2024-01-01 and 2025-01-01 cutoffs mandated by the experiment brief were
+inspected first.
+Each produced only 11 training records including one positive, which is insufficient
+for any classifier.
+The data was collected from active repositories in 2026 by pulling the most recent
+workflow runs; commit timestamps therefore concentrate in 2025--2026
+(Table~\ref{tab:gadfpd_temporal}).
+
+\begin{table}[h]
+\centering
+\caption{GADFPD temporal distribution by year (Experiment B)}
+\label{tab:gadfpd_temporal}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Year} & \textbf{Total rows} & \textbf{Positive} & \textbf{Pos rate}\\
+\midrule
+2022 &      9 &     1 & 11.11\,\%\\
+2023 &      2 &     0 &  0.00\,\%\\
+2025 & 45,502 & 3,465 &  7.62\,\%\\
+2026 & 100,597 & 5,476 &  5.44\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The fallback 80/20 chronological split (cutoff 2026-04-04 17:33:44 UTC) was
+selected and is the split used in all reported results
+(Table~\ref{tab:gadfpd_split}).
+No cross-validation was performed.
+Random seed: 42.
+
+\begin{table}[h]
+\centering
+\caption{GADFPD train/test split (cutoff 2026-04-04)}
+\label{tab:gadfpd_split}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Partition} & \textbf{Rows} & \textbf{Positive} & \textbf{Negative}
+  & \textbf{Pos rate}\\
+\midrule
+Train & 116,858 & 7,580 & 109,278 & 6.49\,\%\\
+Test  &  29,252 & 1,362 &  27,890 & 4.66\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Features and preprocessing}
+
+Fourteen pre-execution features were used; \texttt{timestamp\_raw} was used only as
+the temporal split key and was never passed to any model.
+Post-execution columns \texttt{conclusion}, \texttt{status}, \texttt{duration},
+\texttt{updated\_at}, \texttt{run\_started\_at}, and \texttt{created\_at} were
+excluded from all feature sets to prevent target leakage.
+
+\textit{Categorical features} (3): \texttt{event}, \texttt{head\_branch},
+\texttt{repo}.
+These were encoded using \texttt{LabelEncoder} fitted on training values only.
+Values unseen in training were mapped to $-1$.
+Label encoding introduces artificial ordinal relationships between categorical
+values that have no natural ordering, which is a methodological limitation.
+
+\textit{Numeric features} (11): \texttt{additions}, \texttt{deletions},
+\texttt{files\_modified}, \texttt{msg\_len}, \texttt{is\_merge\_int},
+\texttt{num\_parents}, \texttt{total\_churn}, \texttt{time\_since\_last\_commit},
+\texttt{run\_number}, \texttt{run\_attempt}, \texttt{workflow\_id}.
+Missing numeric values were filled with 0.0.
+
+None of these 14 features represents runtime version, OS, dependency declaration,
+or workflow configuration.
+This experiment therefore measures what commit-and-workflow metadata alone can
+predict for general CI outcomes.
+
+\subsubsection{Model configurations}
+
+All models used \texttt{random\_state=42}.
+Class imbalance was addressed with \texttt{class\_weight=\textquotedbl balanced\textquotedbl}
+on all learned models.
+All preprocessing was fitted on training data only and applied to test data.
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Majority-Class Baseline:}
+        \texttt{DummyClassifier(strategy=\textquotedbl most\_frequent\textquotedbl,
+        random\_state=42)}.
+
+  \item \textbf{Logistic Regression:}
+        \texttt{StandardScaler} pipeline;
+        \texttt{class\_weight=\textquotedbl balanced\textquotedbl},
+        \texttt{C=1.0}, \texttt{solver=\textquotedbl lbfgs\textquotedbl},
+        \texttt{max\_iter=1000}.
+        Scaler fitted on training data only.
+
+  \item \textbf{Decision Tree:}
+        \texttt{class\_weight=\textquotedbl balanced\textquotedbl},
+        \texttt{max\_depth=8},
+        \texttt{min\_samples\_leaf=50}.
+
+  \item \textbf{Random Forest:}
+        \texttt{n\_estimators=50},
+        \texttt{max\_depth=6},
+        \texttt{min\_samples\_leaf=100},
+        \texttt{max\_features=\textquotedbl sqrt\textquotedbl},
+        \texttt{class\_weight=\textquotedbl balanced\textquotedbl},
+        \texttt{n\_jobs=1}.
+\end{itemize}
+
+\subsubsection{Leakage check}
+
+All 31 failure-bearing repositories appear in both train and test partitions because
+a temporal split cannot isolate repositories.
+Models may exploit per-repository failure-rate patterns learnt during training,
+inflating metrics relative to what an unseen-repository evaluation would produce.
+This limitation cannot be resolved without a larger dataset with more failure-bearing
+repositories.
+
+% ── Section VI: Results ───────────────────────────────────────────────────────
+\section{Results and Analysis}
+
+\subsection{Experiment A: Controlled Benchmark}
+
+\subsubsection{Holdout model comparison}
+
+Table~\ref{tab:results} presents the verified holdout results.
+The Decision Tree achieved 100\,\% accuracy, precision, recall, and F1-score on the
+five-example test set.
+Logistic Regression and Random Forest each achieved 80\,\% accuracy, 100\,\%
+precision, 50\,\% recall, and 67\,\% F1-score.
+The rule-based baseline achieved 60\,\% accuracy, 50\,\% precision, 100\,\% recall,
+and 67\,\% F1-score.
+
+\begin{table}[t]
+\centering
+\caption{Experiment A: results on the five-example controlled holdout set}
+\label{tab:results}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Model} & \textbf{Accuracy} & \textbf{Precision} & \textbf{Recall}
+  & \textbf{F1}\\
+\midrule
+Logistic Regression & 80\,\% & 100\,\% & 50\,\% & 67\,\%\\
+Decision Tree       & 100\,\% & 100\,\% & 100\,\% & 100\,\%\\
+Random Forest       & 80\,\% & 100\,\% & 50\,\% & 67\,\%\\
+Rule-Based Baseline & 60\,\% & 50\,\% & 100\,\% & 67\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The Decision Tree correctly classified all five holdout examples.
+This outcome indicates that the selected features were sufficient to separate the
+examples in this controlled split.
+It does not establish that the model will achieve similar performance on unseen
+repositories, different technology stacks, or real CI histories.
+The sample is too small to support that inference.
+A larger benchmark may contain interactions and edge cases that are absent from the
+controlled examples.
+
+The Logistic Regression and Random Forest models each missed one of the two positive
+test examples.
+Their 50\,\% recall means that half of the environment-induced failures in the
+holdout set were not detected.
+Their 100\,\% precision means that the models did not produce a false positive on
+this particular test set.
+These metrics should not be read as stable estimates because the positive test class
+contains only two examples.
+
+The rule-based baseline detected both positive cases but also generated two false
+positives.
+Its confusion matrix illustrates the trade-off between sensitivity and over-alerting.
+
+\subsubsection{Confusion matrix analysis}
+
+Table~\ref{tab:confusion} reports the confusion matrices.
+The Decision Tree achieved $[[3,0],[0,2]]$.
+Logistic Regression and Random Forest each produced $[[3,0],[1,1]]$.
+The rule-based baseline produced $[[1,2],[0,2]]$.
+
+\begin{table}[t]
+\centering
+\caption{Experiment A: confusion matrices on the controlled holdout set}
+\label{tab:confusion}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Model} & \textbf{TN} & \textbf{FP} & \textbf{FN} & \textbf{TP}\\
+\midrule
+Logistic Regression & 3 & 0 & 1 & 1\\
+Decision Tree       & 3 & 0 & 0 & 2\\
+Random Forest       & 3 & 0 & 1 & 1\\
+Rule-Based Baseline & 1 & 2 & 0 & 2\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The comparison illustrates why accuracy alone is insufficient.
+The rule-based baseline had lower accuracy but higher recall than the two other
+classifiers.
+In a CI setting, false negatives may allow an environment-related failure to reach
+the CI runner, while false positives may trigger unnecessary investigation.
+
+\subsubsection{What the experiment establishes}
+
+The controlled experiment establishes three limited points.
+First, the pipeline can transform environment comparisons into a fixed feature
+representation.
+Second, the selected models can learn patterns in the controlled examples.
+Third, the rule-based baseline demonstrates the risk of treating every difference
+as an incompatibility.
+
+The experiment does not establish real-world predictive accuracy, cross-project
+generalisation, causal attribution, or reduced CI cost.
+
+\subsubsection{Ablation and repeated-run evaluation status}
+
+Ablation experiments that remove one feature family at a time have not been
+completed.
+Similarly, mean and standard deviation across independent experimental runs have
+not been established.
+Table~\ref{tab:ablation} records the required ablation plan without presenting
+unperformed experiments as results.
+
+\begin{table}[t]
+\centering
+\caption{Planned ablation protocol for Experiment A; experiments not yet executed}
+\label{tab:ablation}
+\small
+\begin{tabular}{p{2.5cm}p{2.4cm}p{2.0cm}}
+\toprule
+\textbf{Variant} & \textbf{Feature input} & \textbf{Status}\\
+\midrule
+Mismatch-only        & Five mismatch features              & Not run\\
+Compatibility-only   & Five compatibility features         & Not run\\
+Combined             & All ten features                    & Result reported\\
+Leave-one-family-out & Combined minus one family           & Not run\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ── Experiment B results ──────────────────────────────────────────────────────
+\subsection{Experiment B: External GADFPD Baseline}
+
+\subsubsection{Overview}
+
+Table~\ref{tab:gadfpd_results} reports results on the 29,252-row test partition.
+The test-set positive prevalence is 4.66\,\%; a random classifier would achieve a
+PR-AUC equal to this value (0.0466).
+Decision Tree achieved the best F1-score (0.2571) and balanced accuracy (0.6914).
+Random Forest achieved the best ROC-AUC (0.8228).
+Both tree-based models substantially outperform Logistic Regression on F1, balanced
+accuracy, and PR-AUC.
+Precision remains low for all learned models (6--17\,\%), reflecting the severe
+class imbalance and the absence of environment features.
+
+\begin{table*}[t]
+\centering
+\caption{Experiment B: results on the 29,252-row GADFPD test set
+         (commit-and-workflow metadata only; random seed 42;
+         \textit{not} comparable with Table~\ref{tab:results})}
+\label{tab:gadfpd_results}
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Model} & \textbf{Precision} & \textbf{Recall} & \textbf{F1}
+  & \textbf{Bal.\ Acc.} & \textbf{ROC-AUC} & \textbf{PR-AUC}\\
+\midrule
+Majority-Class Baseline & 0.0000 & 0.0000 & 0.0000 & 0.5000 & 0.5000 & 0.0466\\
+Logistic Regression     & 0.0612 & 0.3429 & 0.1039 & 0.5431 & 0.5907 & 0.0653\\
+Decision Tree           & \textbf{0.1732} & 0.4993 & \textbf{0.2571}
+                         & \textbf{0.6914} & 0.8111 & \textbf{0.2494}\\
+Random Forest           & 0.1593 & 0.4559 & 0.2361 & 0.6692 & \textbf{0.8228}
+                         & 0.2148\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsubsection{Confusion matrices}
+
+Table~\ref{tab:gadfpd_confusion} shows the confusion matrices.
+All learned models adopt a conservative profile: a large number of false positives
+in exchange for partial positive-class recall.
+The Majority-Class Baseline predicts every run as negative and captures no
+failures.
+
+\begin{table}[t]
+\centering
+\caption{Experiment B: confusion matrices on the GADFPD test set
+         (1,362 positive; 27,890 negative)}
+\label{tab:gadfpd_confusion}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Model} & \textbf{TN} & \textbf{FP} & \textbf{FN} & \textbf{TP}\\
+\midrule
+Majority-Class Baseline & 27,890 &     0 & 1,362 &   0\\
+Logistic Regression     & 20,731 & 7,159 &   895 & 467\\
+Decision Tree           & 24,643 & 3,247 &   682 & 680\\
+Random Forest           & 24,612 & 3,278 &   741 & 621\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Interpretation}
+
+The Decision Tree's PR-AUC (0.2494) is approximately 5.35 times the random
+classifier baseline (0.0466), indicating that commit-and-workflow metadata does
+carry some predictive signal for general CI failures.
+ROC-AUC values above 0.80 for the two tree-based models are consistent with the
+presence of strong per-repository patterns: all 31 failure-bearing repositories
+appear in both training and test partitions, so models can memorise base failure
+rates per repository.
+The low precision (6--17\,\%) at thresholds that capture meaningful recall reflects
+both the class imbalance and the lack of environment information.
+These results do not establish generalisation to repositories unseen during training,
+and they do not measure environment-induced failure prediction.
+
+% ── Section VII: Discussion ───────────────────────────────────────────────────
+\section{Discussion}
+
+ReproLens treats environment compatibility as an explicit analysis problem rather
+than an incidental part of CI troubleshooting.
+Its main design distinction is between mismatch and compatibility.
+A raw difference can be harmless, while an apparently matching declaration may be
+incomplete or misleading.
+Maintaining separate feature families and unknown states makes the analysis more
+transparent and reduces the risk of overconfident conclusions.
+
+The project also separates prediction from explanation.
+A classifier produces a risk estimate from structured features; retrieval provides
+repository context; and an optional language model can turn that context into a
+readable diagnosis.
+This separation is important for auditability.
+A generated explanation should not be treated as proof that a particular
+configuration caused a failure.
+Developers should be able to inspect the source file, verify the declared
+requirement, and reproduce the failure where possible.
+
+The two experiments address different questions.
+Experiment~A tests whether the environment-fingerprinting pipeline produces features
+that discriminate labelled controlled perturbations.
+Experiment~B establishes a reference point for general CI outcome prediction on real
+GitHub Actions runs using metadata features.
+The results of Experiment~B show that commit and workflow metadata carry predictable
+signal for general failures, with tree-based models achieving ROC-AUC above 0.80.
+Whether environment fingerprints provide incremental predictive value over this
+metadata baseline remains untested, because GADFPD contains no environment columns.
+That gap analysis is future work.
+
+The external GADFPD experiment also reveals a fundamental data challenge: the
+failure-bearing repositories (31 of 654) appear in both partitions, so reported
+metrics may overstate generalisation performance.
+Huang \textit{et al.}'s finding that many CI failures are unrelated to the
+triggering patch~\cite{huang2026unrelated} further suggests that a failure label
+in GADFPD may not correspond to any detectable environment condition.
+The practitioner study by Hong \textit{et al.} highlights that class imbalance,
+the absence of root-cause labels, and concept drift are persistent deployment
+challenges~\cite{hong2024atlassian} that any operational system must address.
+
+Several limitations remain.
+The controlled dataset is small and synthetic.
+The feature extractor depends on files and environment information that may be
+incomplete or dynamically generated.
+The current model evaluation uses one small holdout split (Experiment~A) and a
+single chronological split with repository overlap (Experiment~B).
+Live external LLM and Sourcegraph calls were not successfully validated end to end
+in the reported experiment, and semantic retrieval quality was not measured.
+Local Docker build and run verification does not establish hosted deployment or
+registry publication.
+The current system should therefore be viewed as a research prototype rather than
+a production CI gate.
+
+\subsection{Limitations of Both Experiments}
+
+The following limitations apply and must not be suppressed in any presentation of
+these results.
+
+\textbf{Experiment A:}
+\begin{enumerate}[leftmargin=*]
+  \item The controlled benchmark contains 20 synthetic examples; the test set
+        contains only five.
+  \item The Decision Tree's 100\,\% result applies only to this five-example
+        partition. Generalisation is not established.
+  \item No ablation study or repeated-run statistics have been completed.
+  \item The rule-based baseline over-predicts failure when harmless differences
+        are present.
+\end{enumerate}
+
+\textbf{Experiment B:}
+\begin{enumerate}[leftmargin=*]
+  \item GADFPD has no runtime version, OS, runner label, dependency declaration,
+        or workflow-configuration features.
+  \item Failure labels carry no root-cause information; failures include flaky
+        tests, network errors, code defects, and environment mismatches
+        indistinguishably.
+  \item All 31 failure-bearing repositories appear in both train and test
+        partitions, potentially inflating performance metrics.
+  \item Only 31 of 654 repositories have any failure-class run.
+  \item The labelled data is concentrated in 2025--2026, limiting temporal
+        generalisation claims.
+  \item Metrics reflect a single default classification threshold; no threshold
+        analysis was performed.
+  \item No cross-validation or repeated-run mean and standard deviation were
+        computed.
+  \item Categorical label encoding introduces artificial ordinal relationships
+        between unordered values such as repository names and branch names.
+  \item The two experiments must not be compared numerically: they address
+        different tasks, use different feature sets and data sources, and have
+        different label definitions.
+\end{enumerate}
+
+\subsection{Threats to Validity}
+
+\textbf{Construct validity:} The benchmark labels represent controlled environment
+perturbations.
+They do not capture every operational meaning of an environment-induced failure, and
+the feature families may omit relevant conditions such as network state, secrets,
+service availability, or compiler flags.
+
+\textbf{Internal validity:} With only 20 samples, model performance may be sensitive
+to the selected split.
+The holdout test set contains five examples, so each classification changes accuracy
+by 20 percentage points.
+Although the split is stratified and the results were reproduced, this does not
+eliminate instability.
+
+\textbf{External validity:} The controlled examples do not represent the diversity
+of public and industrial CI systems.
+Different languages, package managers, operating systems, runners, and workflow
+patterns may require additional extractors and compatibility rules.
+Experiment~B faces a different external-validity challenge: metrics may not
+generalise to repositories absent from the training set.
+
+\textbf{Conclusion validity:} The reported metrics are descriptive and should not
+be generalised.
+No statistical significance claim is made.
+Repeated-run estimates, confidence intervals, larger test sets, and
+project-separated evaluation are needed for Experiment~A.
+For Experiment~B, unseen-repository evaluation is required.
+
+\textbf{Retrieval and explanation validity:} Retrieval relevance and LLM explanation
+correctness have not been quantitatively evaluated.
+Evidence citation and human verification remain necessary.
+
+% ── Section VIII: Conclusion and Future Work ──────────────────────────────────
+\section{Conclusion and Future Work}
+
+This paper presented ReproLens, an AI-assisted DevOps framework for
+environment-aware CI failure-risk estimation and evidence-grounded diagnosis.
+The framework extracts environment fingerprints from repository, local, and CI
+configuration sources; derives mismatch and compatibility features; applies
+predictive models; and retrieves repository evidence to support explanations.
+Its modular implementation includes CLI, API, dashboard, retrieval, and
+CI-oriented components.
+
+Two experiments were reported.
+Experiment~A used a controlled benchmark of 20 environment-labelled examples to
+compare Logistic Regression, Decision Tree, Random Forest, and a rule-based
+baseline.
+The Decision Tree achieved 100\,\% on a five-example holdout set; the other models
+showed different precision-recall trade-offs.
+Because the dataset is synthetic and very small, these results establish pipeline
+feasibility only.
+Experiment~B applied the same model families to 146,110 GitHub Actions runs from
+the GADFPD dataset using 14 commit-and-workflow metadata features in a chronological
+80/20 holdout.
+Decision Tree achieved F1~=~0.2571 and ROC-AUC~=~0.8111; Random Forest achieved
+the best ROC-AUC~=~0.8228.
+These results measure general CI outcome prediction, not environment-induced failure
+prediction, and are subject to repository-overlap leakage.
+The two experiments address different questions and their numerical results must not
+be compared.
+
+Future work will:
+\begin{itemize}[leftmargin=*]
+  \item Expand the controlled benchmark with paired development and CI environment
+        snapshots and labels validated against real workflow outcomes.
+  \item Perform project-separated and chronological evaluation with repeated runs
+        and mean and standard deviation reporting.
+  \item Complete mismatch-only and compatibility-only ablation studies to quantify
+        the incremental contribution of compatibility features.
+  \item Conduct a threshold analysis and calibration study for both experiments.
+  \item Enrich external CI datasets such as GADFPD with environment fingerprints
+        extracted at the relevant commit SHAs to test whether environment
+        information provides incremental predictive value over commit metadata.
+  \item Evaluate retrieval quality and explanation faithfulness with human
+        assessment.
+  \item Validate live LLM and Sourcegraph interactions, hosted CI execution, and
+        image registry publication.
+  \item Investigate more robust categorical encoding (target encoding, feature
+        hashing) to avoid the ordinal artefacts of label encoding.
+  \item Collect root-cause-labelled real-world CI failures to support direct
+        evaluation of environment-induced failure prediction.
+\end{itemize}
+
+Until these evaluations are complete, ReproLens should be used as an investigative
+assistant rather than an autonomous CI blocking mechanism.
+
+\section*{AI Use and Research Integrity Declaration}
+
+AI-assisted tools were used during development for coding support, documentation
+refinement, and drafting assistance.
+The project team remains responsible for the implementation, experimental design,
+verification of reported results, interpretation, and final manuscript.
+All numerical results in this paper are limited to the verified experiments
+described in Section~V.
+No unexecuted experiment, unverified deployment, or unsupported model-performance
+claim is presented as completed work.
+The final submission should be checked against the university's current policy on
+AI-assisted writing and similarity before submission.
+
+\section*{Individual Contributions}
+
+\textit{Replace the placeholders below with the actual, agreed contribution of each
+group member. Do not submit this section with generic or inaccurate claims.}
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Name 1:} [Project architecture, implementation, or research
+        contribution.]
+  \item \textbf{Name 2:} [Dataset preparation, experimental design, or evaluation
+        contribution.]
+  \item \textbf{Name 3:} [Interface, integration, testing, or documentation
+        contribution.]
+  \item \textbf{Name 4:} [Literature review, analysis, or presentation contribution.]
+\end{itemize}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
