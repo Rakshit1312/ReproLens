@@ -1,0 +1,51 @@
+services:
+  reprolens:
+    build:
+      context: .
+    image: reprolens:local
+    working_dir: /opt/reprolens
+    volumes:
+      - ./:/workspace:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      REPROLENS_LLM_PROVIDER: ${REPROLENS_LLM_PROVIDER:-ollama}
+      REPROLENS_LLM_BASE_URL: ${REPROLENS_LLM_BASE_URL:-http://host.docker.internal:11434}
+      REPROLENS_LLM_MODEL: ${REPROLENS_LLM_MODEL:-qwen2.5-coder:7b}
+      REPROLENS_LLM_TIMEOUT: ${REPROLENS_LLM_TIMEOUT:-600}
+      REPROLENS_LLM_API_KEY: ${REPROLENS_LLM_API_KEY:-}
+      REPROLENS_EMBEDDING_BASE_URL: ${REPROLENS_EMBEDDING_BASE_URL:-http://host.docker.internal:11434}
+      REPROLENS_EMBEDDING_MODEL: ${REPROLENS_EMBEDDING_MODEL:-nomic-embed-text}
+      REPROLENS_EMBEDDING_TIMEOUT: ${REPROLENS_EMBEDDING_TIMEOUT:-60}
+      SRC_ENDPOINT: ${SRC_ENDPOINT:-https://sourcegraph.com}
+      SRC_ACCESS_TOKEN: ${SRC_ACCESS_TOKEN:-}
+      SRC_REPOSITORY: ${SRC_REPOSITORY:-}
+    command:
+      - analyze
+      - /workspace
+      - --llm
+      - --json
+
+  # Self-hosted Sourcegraph for semantic search and code navigation of this
+  # repository. Start with:  docker compose --profile sourcegraph up -d sourcegraph
+  # then open http://localhost:7080 and create the admin account (first visit).
+  # The repository is added automatically from sourcegraph/extsvc.json.
+  sourcegraph:
+    profiles: ["sourcegraph"]
+    image: sourcegraph/server:6.12.5040
+    container_name: reprolens-sourcegraph
+    ports:
+      - "127.0.0.1:7080:7080"
+    environment:
+      EXTSVC_CONFIG_FILE: /etc/sourcegraph-extsvc/extsvc.json
+      EXTSVC_CONFIG_ALLOW_EDITS: "true"
+    volumes:
+      - ./sourcegraph/extsvc.json:/etc/sourcegraph-extsvc/extsvc.json:ro
+      - reprolens-sg-config:/etc/sourcegraph
+      - reprolens-sg-data:/var/opt/sourcegraph
+
+volumes:
+  reprolens-sg-config:
+    name: reprolens-sg-config
+  reprolens-sg-data:
+    name: reprolens-sg-data

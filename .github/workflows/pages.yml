@@ -1,0 +1,92 @@
+name: Deploy dashboard to GitHub Pages
+
+# Continuous deployment: after CI succeeds on main, analyse the deployed commit,
+# export a static snapshot (analysis, validated AI explanation, model results)
+# and publish the React dashboard to GitHub Pages.
+# One-time setup: Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
+
+on:
+  workflow_run:
+    workflows:
+      - "ReproLens Pre-CI Analysis"
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build dashboard snapshot
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      models: read
+
+    steps:
+      - name: Checkout the commit that passed CI
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install ReproLens
+        run: python -m pip install -e .
+
+      - name: Export analysis snapshot (with validated AI explanation)
+        env:
+          REPROLENS_COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+          REPROLENS_LLM_PROVIDER: ${{ vars.REPROLENS_LLM_PROVIDER || 'openai-compatible' }}
+          REPROLENS_LLM_BASE_URL: ${{ vars.REPROLENS_LLM_BASE_URL || 'https://models.github.ai/inference' }}
+          REPROLENS_LLM_MODEL: ${{ vars.REPROLENS_LLM_MODEL || 'openai/gpt-4.1-mini' }}
+          REPROLENS_LLM_API_KEY: ${{ secrets.REPROLENS_LLM_API_KEY || github.token }}
+          REPROLENS_LLM_CONTRACT: claims
+          REPROLENS_LLM_JSON_MODE: '1'
+          REPROLENS_LLM_TIMEOUT: '90'
+        run: python -m reprolens.export_static frontend/public/data --llm
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build static dashboard
+        env:
+          VITE_STATIC_DATA: 'true'
+          VITE_BASE: /${{ github.event.repository.name }}/
+        run: |
+          npm ci --prefix frontend
+          npm --prefix frontend run build
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

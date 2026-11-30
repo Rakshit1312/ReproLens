@@ -1,0 +1,104 @@
+"""Export a static dashboard snapshot for continuous deployment (GitHub Pages).
+
+    python -m reprolens.export_static frontend/public/data [--llm]
+
+Writes, from a real analysis of the checked-out repository:
+
+    analysis.json      deterministic ReproLens analysis (no LLM)
+    analysis-llm.json  the same with a validated LLM explanation (only with --llm,
+                       and only if the configured provider answered)
+    models.json        controlled-benchmark model comparison (same as GET /models)
+    meta.json          commit, run and generation time of this snapshot
+
+The dashboard built with VITE_STATIC_DATA=true reads these files instead of
+calling the API, so each deployment shows the analysis of the deployed commit.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .model_comparison import compare_models
+from .orchestrator import analyze_repository
+from .predictor import run_experiment
+
+DEFAULT_QUESTION = (
+    "Does the Python requirement declared in pyproject.toml match the Python "
+    "version configured in GitHub Actions?"
+)
+# Named questions for automation (`reprolens analyze --question-preset NAME`),
+# so workflow files need not contain question text that retrieval would match.
+QUESTION_PRESETS = {"requirement": DEFAULT_QUESTION}
+
+
+def models_payload() -> dict[str, Any]:
+    """Controlled-benchmark model comparison (shared with the API's /models)."""
+    experiment = run_experiment()
+    return {
+        "dataset_size": experiment["dataset_size"],
+        "training_examples": experiment["training_examples"],
+        "test_examples": experiment["test_examples"],
+        "random_state": experiment["random_state"],
+        "evaluation_type": "controlled_holdout",
+        "warning": (
+            "Results are preliminary because the benchmark "
+            "contains only 20 controlled examples."
+        ),
+        "models": experiment["results"],
+        "cross_validation": compare_models(),
+    }
+
+
+def _write(path: Path, data: Any) -> None:
+    path.write_text(json.dumps(data, indent=2, default=str) + "\n", encoding="utf-8")
+
+
+def export(out_dir: Path, repo: Path, llm: bool, question: str) -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    meta: dict[str, Any] = {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "commit": os.getenv("REPROLENS_COMMIT") or os.getenv("GITHUB_SHA"),
+        "ref": os.getenv("GITHUB_REF_NAME"),
+        "run_url": (
+            f"{os.getenv('GITHUB_SERVER_URL')}/{os.getenv('GITHUB_REPOSITORY')}"
+            f"/actions/runs/{os.getenv('GITHUB_RUN_ID')}"
+            if os.getenv("GITHUB_RUN_ID") else None
+        ),
+        "question": question,
+        "llm_snapshot": False,
+    }
+    _write(out_dir / "analysis.json", analyze_repository(repo, use_sourcegraph=False))
+    _write(out_dir / "models.json", models_payload())
+    if llm:
+        try:
+            result = analyze_repository(repo, question=question, use_sourcegraph=False,
+                                        use_llm=True)
+            _write(out_dir / "analysis-llm.json", result)
+            meta["llm_snapshot"] = True
+            meta["llm_valid"] = (result.get("llm_validation") or {}).get("valid")
+        except Exception as error:  # the deployment must not depend on the LLM
+            meta["llm_error"] = type(error).__name__
+    _write(out_dir / "meta.json", meta)
+    return meta
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m reprolens.export_static")
+    parser.add_argument("out_dir")
+    parser.add_argument("--repo", default=".")
+    parser.add_argument("--llm", action="store_true",
+                        help="Also export a snapshot with a validated LLM explanation")
+    parser.add_argument("--question", default=DEFAULT_QUESTION)
+    args = parser.parse_args(argv)
+    meta = export(Path(args.out_dir), Path(args.repo), args.llm, args.question)
+    print(json.dumps(meta, indent=2), file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

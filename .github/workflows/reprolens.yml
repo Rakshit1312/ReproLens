@@ -1,12 +1,27 @@
 name: ReproLens Pre-CI Analysis
 
+# Continuous integration on every push and pull request:
+#   test       Python tests, frontend lint/tests/build
+#   reprolens  ReproLens analyses its own repository: environment fingerprints,
+#              compatibility checks, an AI explanation (GitHub Models, checked by
+#              the claims validator), Sourcegraph code search, a job summary and a
+#              pull-request comment. The job FAILS on a deterministic requirement
+#              violation (e.g. CI declares Python 3.9 while pyproject requires >=3.11).
+#   docker     Docker image build and smoke test
+# Continuous delivery runs from main in docker-publish.yml and pages.yml.
+
 on:
   pull_request:
   push:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  reprolens:
+  test:
+    name: Tests, lint and build
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -19,6 +34,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
 
       - name: Install ReproLens
         run: python -m pip install -e ".[api,dev]"
@@ -30,62 +46,100 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Check frontend
+      - name: Check frontend (lint, unit tests, production build)
         run: |
           npm ci --prefix frontend
           npm --prefix frontend run lint
           npm --prefix frontend run test
           npm --prefix frontend run build
 
-      - name: Run tests
+      - name: Run Python tests
         run: python -m pytest -q
+
+  reprolens:
+    name: ReproLens analysis (AI + Sourcegraph)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      pull-requests: write   # post the analysis as a PR comment
+      models: read           # GitHub Models LLM via the built-in token
+    env:
+      SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install ReproLens
+        run: python -m pip install -e .
 
       - name: Extract CI environment fingerprint
         run: python -m reprolens.cli fingerprint . --ci -o ci-fingerprint.json
 
-      - name: Run ReproLens analysis without hosted credentials
+      - name: Deterministic ReproLens analysis
         run: >-
           python -m reprolens.cli analyze . --no-sourcegraph --json
           --output reprolens-report.json
 
-      - name: Add hosted LLM explanation on trusted default-branch pushes
-        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      - name: AI explanation (GitHub Models, validated structured claims)
+        if: env.SAME_REPO == 'true'
         continue-on-error: true
         env:
-          REPROLENS_LLM_API_KEY: ${{ secrets.REPROLENS_LLM_API_KEY }}
-          REPROLENS_LLM_PROVIDER: ${{ vars.REPROLENS_LLM_PROVIDER }}
-          REPROLENS_LLM_BASE_URL: ${{ vars.REPROLENS_LLM_BASE_URL }}
-          REPROLENS_LLM_MODEL: ${{ vars.REPROLENS_LLM_MODEL }}
+          REPROLENS_LLM_PROVIDER: ${{ vars.REPROLENS_LLM_PROVIDER || 'openai-compatible' }}
+          REPROLENS_LLM_BASE_URL: ${{ vars.REPROLENS_LLM_BASE_URL || 'https://models.github.ai/inference' }}
+          REPROLENS_LLM_MODEL: ${{ vars.REPROLENS_LLM_MODEL || 'openai/gpt-4.1-mini' }}
+          REPROLENS_LLM_API_KEY: ${{ secrets.REPROLENS_LLM_API_KEY || github.token }}
+          REPROLENS_LLM_CONTRACT: claims
+          REPROLENS_LLM_JSON_MODE: '1'
+          REPROLENS_LLM_TIMEOUT: '90'
+        run: >-
+          python -m reprolens.cli analyze . --no-sourcegraph --llm --json
+          --question-preset requirement --output reprolens-report-llm.json
+
+      - name: Sourcegraph code search (public cross-repository evidence)
+        continue-on-error: true
         run: |
-          provider="${REPROLENS_LLM_PROVIDER:-openai-compatible}"
-          model="${REPROLENS_LLM_MODEL}"
+          python -m reprolens.cli sourcegraph \
+            "file:pyproject\.toml requires-python lang:toml" \
+            --limit 5 --output sourcegraph-evidence-requirements.json
+          python -m reprolens.cli sourcegraph \
+            "file:^\.github/workflows/ actions/setup-python python-version" \
+            --limit 5 --output sourcegraph-evidence-workflows.json
 
-          if [ -z "$REPROLENS_LLM_API_KEY" ] || [ -z "$model" ]; then
-            echo "Skipping optional LLM analysis: API key and model configuration are required."
-            exit 0
-          fi
-
-          case "$provider" in
-            openai-compatible|openai)
-              ;;
-            ollama)
-              echo "Skipping optional LLM analysis: Ollama is not provisioned in this workflow."
-              exit 0
-              ;;
-            *)
-              echo "Skipping optional LLM analysis: unsupported hosted provider configuration."
-              exit 0
-              ;;
-          esac
-
-          REPROLENS_LLM_PROVIDER="$provider" \
-            python -m reprolens.cli analyze . --no-sourcegraph --llm --json \
-              --output reprolens-report-llm.json
-
-      - name: Verify required ReproLens artifacts
+      - name: Build job summary
+        if: always()
         run: |
-          test -f ci-fingerprint.json
-          test -f reprolens-report.json
+          args="reprolens-report.json --markdown reprolens-summary.md"
+          [ -f reprolens-report-llm.json ] && args="$args --llm-report reprolens-report-llm.json"
+          for f in sourcegraph-evidence-*.json; do [ -f "$f" ] && args="$args --sourcegraph $f"; done
+          python -m reprolens.ci_summary $args
+          cat reprolens-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on the pull request
+        if: always() && github.event_name == 'pull_request' && env.SAME_REPO == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            if (!fs.existsSync('reprolens-summary.md')) { return; }
+            const body = fs.readFileSync('reprolens-summary.md', 'utf8');
+            const marker = '<!-- reprolens-ci-summary -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments,
+              { owner, repo, issue_number, per_page: 100 });
+            const previous = comments.find(c => c.body && c.body.includes(marker));
+            if (previous) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
 
       - name: Upload ReproLens evidence and report
         if: always()
@@ -96,4 +150,28 @@ jobs:
             ci-fingerprint.json
             reprolens-report.json
             reprolens-report-llm.json
-          if-no-files-found: error
+            reprolens-summary.md
+            sourcegraph-evidence-*.json
+          if-no-files-found: warn
+
+      - name: Deterministic gate (fails on a requirement violation)
+        run: python -m reprolens.ci_summary reprolens-report.json --gate --markdown gate-check.md
+
+  docker:
+    name: Docker build and smoke test
+    runs-on: ubuntu-22.04
+    needs: [test, reprolens]
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t reprolens:ci .
+
+      - name: Smoke test Docker image
+        run: |
+          docker run --rm reprolens:ci --help
+          docker run --rm -v "$PWD:/workspace:ro" reprolens:ci analyze /workspace --no-sourcegraph

@@ -15,7 +15,7 @@ from reprolens.services.llm_service import (
 )
 
 
-def _stub_analysis(monkeypatch, llm_service=None):
+def _stub_analysis(monkeypatch, llm_service=None, retrieval_status="lexical"):
     captured = {}
     monkeypatch.setattr(
         orchestrator,
@@ -46,6 +46,8 @@ def _stub_analysis(monkeypatch, llm_service=None):
     )
 
     class Retriever:
+        status = retrieval_status
+
         def retrieve(self, query, k):
             captured["query"] = query
             return [{"source": "pyproject.toml", "text": "requires-python >=3.11"}]
@@ -80,10 +82,23 @@ def test_analysis_without_llm_preserves_analysis_and_does_not_call_provider(
     assert result["llm_status"] == "disabled"
     assert result["explanation"] is None
     assert result["llm_metadata"] is None
+    assert result["sourcegraph_status"] == "disabled"
+    assert result["retrieval_status"] == "lexical"
     assert captured["query"] == (
         "CI workflow runtime version requirements dependencies "
         "pyproject.toml package.json Dockerfile"
     )
+
+
+def test_analysis_reports_semantic_retrieval_status(tmp_path: Path, monkeypatch):
+    _stub_analysis(monkeypatch, retrieval_status="semantic")
+
+    result = orchestrator.analyze_repository(
+        tmp_path,
+        use_sourcegraph=False,
+    )
+
+    assert result["retrieval_status"] == "semantic"
 
 
 def test_analysis_uses_grounded_prompt_and_returns_provider_metadata(
@@ -97,7 +112,12 @@ def test_analysis_uses_grounded_prompt_and_returns_provider_metadata(
 
         def generate(self, prompt):
             captured["prompt"] = prompt
-            return "Evidence in pyproject.toml supports checking Python versions."
+            return (
+                "Answer: Unknown. The retrieved pyproject.toml excerpt [R1] states the "
+                "Python requirement, but no CI Python declaration was recorded, so a "
+                "conflict cannot be determined.\n"
+                "Evidence:\n- [R1] pyproject.toml: \"requires-python >=3.11\"."
+            )
 
     _stub_analysis(monkeypatch, MockLLM)
 
@@ -111,12 +131,39 @@ def test_analysis_uses_grounded_prompt_and_returns_provider_metadata(
     assert "Could the Python requirement conflict with CI?" in captured["prompt"]
     assert "pyproject.toml" in captured["prompt"]
     assert '"risk_score": 0.7' in captured["prompt"]
-    assert result["explanation"].startswith("Evidence in pyproject.toml")
+    assert result["llm_validation"] == {"valid": True, "violations": []}
+    assert result["explanation"].startswith("Answer: Unknown. The retrieved pyproject.toml")
     assert result["llm_status"] == "generated"
     assert result["llm_metadata"] == {
         "provider": "openai-compatible",
         "model": "mock-model",
     }
+
+
+def test_sourcegraph_failure_is_non_blocking_and_reported(tmp_path, monkeypatch):
+    _stub_analysis(monkeypatch)
+
+    class FailedSourcegraph:
+        status = "failed"
+
+        def search(self, query, repo, limit):
+            raise RuntimeError("sensitive remote failure detail")
+
+    monkeypatch.setattr(
+        orchestrator,
+        "SourcegraphService",
+        FailedSourcegraph,
+    )
+
+    result = orchestrator.analyze_repository(
+        tmp_path,
+        use_sourcegraph=True,
+    )
+
+    assert result["sourcegraph_results"] == []
+    assert result["sourcegraph_status"] == "failed"
+    assert result["prediction"]["prediction"] == 1
+    assert "sensitive" not in str(result)
 
 
 def test_api_request_defaults_to_non_llm_and_returns_llm_shape(monkeypatch):
@@ -281,6 +328,7 @@ def test_cli_json_output_includes_enabled_explanation(monkeypatch, capsys):
         captured.update(kwargs)
         return {
             "llm_enabled": True,
+            "retrieval_status": "semantic",
             "explanation": "Check pyproject.toml against the CI runtime.",
             "llm_metadata": {"provider": "openai-compatible", "model": "mock"},
         }
@@ -296,6 +344,7 @@ def test_cli_json_output_includes_enabled_explanation(monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
 
     assert captured["use_llm"] is True
+    assert result["retrieval_status"] == "semantic"
     assert result["explanation"] == "Check pyproject.toml against the CI runtime."
     assert result["llm_metadata"]["model"] == "mock"
 
@@ -359,7 +408,9 @@ def test_human_analysis_output_includes_explanation(capsys):
                 "status": "prototype_benchmark_model",
             },
             "retrieved_context": [],
+            "retrieval_status": "semantic",
             "sourcegraph_results": [],
+            "sourcegraph_status": "success_empty",
             "explanation": "Verify the CI Python runtime against pyproject.toml.",
             "llm_metadata": {
                 "provider": "openai-compatible",
@@ -369,5 +420,7 @@ def test_human_analysis_output_includes_explanation(capsys):
     )
 
     output = capsys.readouterr().out
+    assert "Sourcegraph status: success_empty" in output
+    assert "retrieval: semantic" in output
     assert "LLM EXPLANATION (openai-compatible / test-model)" in output
     assert "Verify the CI Python runtime against pyproject.toml." in output

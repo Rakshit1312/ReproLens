@@ -44,6 +44,38 @@ import {
 
 const API = "/api";
 
+// Static deployment (GitHub Pages): read the analysis CI generated for the
+// deployed commit instead of calling the API.
+const STATIC_DATA = import.meta.env.VITE_STATIC_DATA === "true";
+const DATA_BASE = `${import.meta.env.BASE_URL}data`;
+
+async function fetchJson(url, label) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`${label} returned ${response.status}`);
+  }
+  return response.json();
+}
+
+async function fetchStaticData(llm) {
+  const meta = await fetchJson(`${DATA_BASE}/meta.json`, "Snapshot metadata").catch(
+    () => null
+  );
+  if (llm && !meta?.llm_snapshot) {
+    throw new Error(
+      "No LLM explanation was generated for this deployment."
+    );
+  }
+  const [analysisData, modelsData] = await Promise.all([
+    fetchJson(
+      `${DATA_BASE}/${llm ? "analysis-llm.json" : "analysis.json"}`,
+      "Analysis snapshot"
+    ),
+    fetchJson(`${DATA_BASE}/models.json`, "Models snapshot"),
+  ]);
+  return { analysisData, modelsData, meta };
+}
+
 const NAV = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "analysis", label: "Analysis", icon: Activity },
@@ -409,7 +441,12 @@ export default function App() {
 
   const [refreshing, setRefreshing] = useState(false);
 
+  const [snapshot, setSnapshot] = useState(null);
+
   const fetchData = useCallback(async (llm) => {
+    if (STATIC_DATA) {
+      return fetchStaticData(llm);
+    }
     const [analysisResponse, modelsResponse] =
       await Promise.all([
         fetch(`${API}/analyze`, {
@@ -451,11 +488,12 @@ export default function App() {
 
   const loadData = useCallback(async (llm) => {
     try {
-      const { analysisData, modelsData } =
+      const { analysisData, modelsData, meta } =
         await fetchData(llm);
       setError("");
       setAnalysis(analysisData);
       setModels(modelsData);
+      setSnapshot(meta || null);
     } catch (err) {
       setError(
         err.message ||
@@ -471,11 +509,12 @@ export default function App() {
     let active = true;
 
     fetchData(false)
-      .then(({ analysisData, modelsData }) => {
+      .then(({ analysisData, modelsData, meta }) => {
         if (active) {
           setError("");
           setAnalysis(analysisData);
           setModels(modelsData);
+          setSnapshot(meta || null);
         }
       })
       .catch((err) => {
@@ -910,9 +949,15 @@ f1: Number(
             }}
           />
           <span>
-            <strong>Generate an LLM explanation</strong>
+            <strong>
+              {STATIC_DATA
+                ? "Show the CI-generated LLM explanation"
+                : "Generate an LLM explanation"}
+            </strong>
             <small>
-              Uses the configured provider and repository evidence.
+              {STATIC_DATA
+                ? "Validated explanation produced by the deployment pipeline for this commit."
+                : "Uses the configured provider and repository evidence."}
             </small>
           </span>
         </label>
@@ -2075,6 +2120,20 @@ f1: Number(
           </div>
 
           <div className="topbar-actions">
+            {STATIC_DATA && snapshot && (
+              <a
+                className="search-pill"
+                href={snapshot.run_url || undefined}
+                target="_blank"
+                rel="noreferrer"
+                title={`Generated ${snapshot.generated_at}`}
+              >
+                <span>
+                  CI snapshot · commit{" "}
+                  {(snapshot.commit || "local").slice(0, 7)}
+                </span>
+              </a>
+            )}
             <button
               className="search-pill"
               onClick={() =>

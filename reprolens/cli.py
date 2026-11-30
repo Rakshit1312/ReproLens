@@ -11,7 +11,11 @@ from .extractor import (
     fingerprint_local,
     fingerprint_repository,
 )
-from .orchestrator import analyze_repository
+from .orchestrator import (
+    RepositoryNotFoundError,
+    analyze_repository,
+    resolve_repository,
+)
 from .services.llm_service import (
     LLMConfigurationError,
     LLMProviderError,
@@ -140,7 +144,8 @@ def print_analysis(result: dict) -> None:
 
     print(
         f"Local repository evidence retrieved: "
-        f"{len(contexts)}"
+        f"{len(contexts)} | "
+        f"retrieval: {result.get('retrieval_status', 'unknown')}"
     )
 
     sourcegraph = result.get(
@@ -149,7 +154,9 @@ def print_analysis(result: dict) -> None:
     )
 
     print(
-        f"Sourcegraph results: "
+        f"Sourcegraph status: "
+        f"{result.get('sourcegraph_status', 'unknown')} | "
+        f"results: "
         f"{len(sourcegraph)}"
     )
 
@@ -196,6 +203,49 @@ def print_analysis(result: dict) -> None:
     )
     print("=" * 60)
     print()
+
+
+def _run_sourcegraph(args) -> int:
+    """`reprolens sourcegraph`: an explicit, user-requested Sourcegraph search."""
+    from datetime import datetime, timezone
+
+    from .services.sourcegraph_service import SourcegraphService
+
+    service = SourcegraphService(allow_anonymous=True)
+    results = service.search(args.query, repo=args.repo, limit=args.limit)
+    evidence = {
+        "endpoint": service.endpoint,
+        "query": args.query,
+        "repo": args.repo or service.repository,
+        "authenticated": bool(service.token),
+        "status": service.status,
+        "searched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "result_count": len(results),
+        "results": [
+            {
+                "repository": r.repository,
+                "path": r.path,
+                "url": service.file_url(r.repository, r.path),
+                "preview": r.preview[:300],
+            }
+            for r in results
+        ],
+    }
+    if args.output:
+        Path(args.output).write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+    if args.json:
+        print(json.dumps(evidence, indent=2))
+    elif not args.output or results:
+        print(f"Sourcegraph {service.endpoint} | status: {service.status} | "
+              f"results: {len(results)}")
+        for item in evidence["results"]:
+            print(f"- {item['repository']}: {item['path']}")
+            if item["url"]:
+                print(f"  {item['url']}")
+            first = item["preview"].strip().splitlines()[:1]
+            if first:
+                print(f"    {first[0][:160]}")
+    return 0 if service.status.startswith("success") else 1
 
 
 def main():
@@ -257,6 +307,13 @@ def main():
     )
 
     a.add_argument(
+        "--question-preset",
+        choices=["requirement"],
+        help="Use a named question (requirement: does the CI Python version "
+             "satisfy the pyproject requirement?)",
+    )
+
+    a.add_argument(
         "--top-k",
         type=int,
         default=5,
@@ -294,18 +351,40 @@ def main():
     c.add_argument("ci")
     c.add_argument("--output", "-o")
 
+    s = sub.add_parser(
+        "sourcegraph",
+        help="Run a Sourcegraph code search (cross-repository)",
+    )
+    s.add_argument("query", help="Sourcegraph query, e.g. 'file:.github/workflows setup-python'")
+    s.add_argument("--repo", help="Restrict to a repository (owner/name or a repo: regexp)")
+    s.add_argument("--limit", type=int, default=10)
+    s.add_argument("--json", action="store_true", help="Print raw JSON output")
+    s.add_argument("--output", "-o", help="Write the results as JSON evidence to a file")
+
     args = parser.parse_args()
 
+    if args.command == "sourcegraph":
+        raise SystemExit(_run_sourcegraph(args))
+
     if args.command == "analyze":
+
+        question = args.question
+        if args.question_preset:
+            from .export_static import QUESTION_PRESETS
+
+            question = QUESTION_PRESETS[args.question_preset]
 
         try:
             result = analyze_repository(
                 args.path,
-                question=args.question,
+                question=question,
                 top_k=args.top_k,
                 use_sourcegraph=not args.no_sourcegraph,
                 use_llm=args.llm,
             )
+        except RepositoryNotFoundError as error:
+            print(f"reprolens: {error}", file=sys.stderr)
+            raise SystemExit(2) from None
         except LLMConfigurationError:
             print(
                 "reprolens: LLM configuration error. Check "
@@ -344,6 +423,13 @@ def main():
         return
 
     if args.command == "fingerprint":
+
+        if not args.local:
+            try:
+                resolve_repository(args.path)
+            except RepositoryNotFoundError as error:
+                print(f"reprolens: {error}", file=sys.stderr)
+                raise SystemExit(2) from None
 
         fp = (
             fingerprint_local()
