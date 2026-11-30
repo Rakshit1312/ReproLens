@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import os
 import socket
 import time
@@ -74,7 +75,11 @@ def _provider_error_detail(exc: urllib.error.HTTPError) -> str:
     try:
         body = json.loads(exc.read().decode("utf-8", "replace"))
     except (OSError, ValueError, AttributeError):
-        return ""
+        headers = getattr(exc, "headers", None)
+        content_type = (headers.get("Content-Type", "") if headers else "").split(";")[0]
+        # Google answers a malformed request (often an API key with a stray
+        # space, line break or quote) with an HTML page instead of JSON.
+        return f" (non-JSON {content_type or 'unknown'} reply; check the API key for stray characters)"
     if isinstance(body, list) and body:
         body = body[0]  # Gemini's OpenAI-compatible endpoint wraps errors in a list
     error = body.get("error") if isinstance(body, dict) else None
@@ -87,6 +92,30 @@ def _provider_error_detail(exc: urllib.error.HTTPError) -> str:
         return ""
     detail = ": ".join(part for part in (code, message) if part)
     return f" ({detail[:200]})" if detail else ""
+
+
+def clean_api_key(value: str | None) -> str | None:
+    """The key without surrounding whitespace, quotes or a 'Bearer ' prefix."""
+    if not value:
+        return value
+    key = value.strip().strip("'\"").strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    return key or None
+
+
+def api_key_shape(value: str | None) -> str:
+    """'missing', 'google' (AIza + 35 characters), 'invalid-characters' or 'other'.
+
+    Describes the key's format only; never returns any part of it.
+    """
+    if not value:
+        return "missing"
+    if any(ch.isspace() or ord(ch) < 33 or ord(ch) > 126 for ch in value):
+        return "invalid-characters"
+    if re.fullmatch(r"AIza[0-9A-Za-z_-]{35}", value):
+        return "google"
+    return "other"
 
 
 class LLMProviderError(LLMServiceError):
@@ -110,7 +139,7 @@ class LLMService:
             provider or os.getenv("REPROLENS_LLM_PROVIDER", "openai-compatible")
         ).strip().lower()
         self.model = model or os.getenv("REPROLENS_LLM_MODEL")
-        self.api_key = api_key or os.getenv("REPROLENS_LLM_API_KEY")
+        self.api_key = clean_api_key(api_key or os.getenv("REPROLENS_LLM_API_KEY"))
 
         if self.provider == "ollama":
             self.base_url = (

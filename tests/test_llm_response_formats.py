@@ -183,3 +183,37 @@ def test_client_errors_are_not_retried(service, monkeypatch):
     with pytest.raises(llm_service.LLMProviderError):
         service.generate("p")
     assert len(calls) == 1 and waits == []
+
+
+@pytest.mark.parametrize("raw", [
+    "  AIzaSyD-example-key-0123456789abcdefghi \r\n",
+    '"AIzaSyD-example-key-0123456789abcdefghi"',
+    "Bearer AIzaSyD-example-key-0123456789abcdefghi",
+])
+def test_pasted_key_is_cleaned(raw):
+    assert llm_service.clean_api_key(raw) == "AIzaSyD-example-key-0123456789abcdefghi"
+
+
+def test_key_shape_never_reveals_the_key():
+    assert llm_service.api_key_shape("AIza" + "x" * 35) == "google"
+    assert llm_service.api_key_shape("AIza x") == "invalid-characters"
+    assert llm_service.api_key_shape("sk-123") == "other"
+    assert llm_service.api_key_shape(None) == "missing"
+
+
+def test_non_json_error_reply_is_described(service, monkeypatch):
+    import io
+    import urllib.error
+
+    def fail(request, timeout=None):
+        headers = Message()
+        headers["Content-Type"] = "text/html; charset=UTF-8"
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", headers,
+                                     io.BytesIO(b"<html>Error 400 (Bad Request)</html>"))
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", fail)
+    with pytest.raises(llm_service.LLMProviderError) as error:
+        service.generate("p")
+    detail = error.value.safe_detail
+    assert detail.startswith("HTTP 400 (non-JSON text/html reply")
+    assert "<html>" not in detail and "token-value" not in detail

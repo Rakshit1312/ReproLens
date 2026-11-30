@@ -93,7 +93,7 @@ def analyze(request: AnalyzeRequest):
 @app.get("/status")
 def status():
     """Live configuration status for the dashboard. Never returns secrets."""
-    from reprolens.services.llm_service import LLMService
+    from reprolens.services.llm_service import LLMService, api_key_shape
     from reprolens.services.sourcegraph_service import SourcegraphService
 
     llm: dict = {"configured": False}
@@ -105,6 +105,8 @@ def status():
             "provider": service.provider,
             "model": service.model,
             "contract": (os.environ.get("REPROLENS_LLM_CONTRACT") or "prose").lower(),
+            # Format check only ('google', 'other', ...); never the key itself.
+            "key_format": api_key_shape(service.api_key),
         }
     except LLMConfigurationError:
         pass
