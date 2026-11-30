@@ -4,11 +4,51 @@ import re
 from typing import Any
 
 from .compatibility import analyze
+from .version_constraints import npm_requirement_violation, requirement_violation
+
+# Constraint semantics per runtime. Node.js engines follow npm semver; Python
+# follows PEP 440. Java keeps the PEP 440 path (its extracted requirements are
+# bare compile levels, which that path reports as not evaluable).
+_REQUIREMENT_EVALUATORS = {
+    "node": npm_requirement_violation,
+    "python": requirement_violation,
+    "java": requirement_violation,
+}
 
 
 def _value(section, key):
     item = section.get(key)
     return item.get("value") if item else None
+
+
+def _section_values(fingerprint: dict, section: str, key: str) -> tuple[list, bool]:
+    """Return (distinct values, conflicted) for one fingerprint field.
+
+    A field is conflicted when different sources declared different values.
+    The distinct values come from ``fingerprint["conflicts"]``. Older
+    fingerprints that only carry a ``CONFLICT`` evidence marker are reported
+    as conflicted with no usable values, so no value is assumed.
+    """
+    item = fingerprint.get(section, {}).get(key)
+    if not item:
+        return [], False
+    for conflict in fingerprint.get("conflicts") or []:
+        if (
+            isinstance(conflict, dict)
+            and conflict.get("section") == section
+            and conflict.get("field") == key
+        ):
+            values = []
+            for entry in conflict.get("values") or []:
+                value = entry.get("value") if isinstance(entry, dict) else None
+                if value is not None and value not in values:
+                    values.append(value)
+            return values, True
+    evidence = item.get("evidence") or []
+    if any(isinstance(e, dict) and e.get("source") == "CONFLICT" for e in evidence):
+        return [], True
+    value = item.get("value")
+    return ([value] if value is not None else []), False
 
 
 def _observed_runtime(fingerprint: dict, runtime: str):
@@ -18,18 +58,17 @@ def _observed_runtime(fingerprint: dict, runtime: str):
     return _value(fingerprint.get("runtimes", {}), runtime)
 
 
-def _declared_runtime(fingerprint: dict, runtime: str):
-    value = _value(fingerprint.get("runtime_declarations", {}), runtime)
-    if value is not None:
-        return value
-
+def _declared_runtime_values(fingerprint: dict, runtime: str) -> tuple[list, bool]:
+    """Conflict-aware counterpart of ``_declared_runtime``."""
+    if fingerprint.get("runtime_declarations", {}).get(runtime):
+        return _section_values(fingerprint, "runtime_declarations", runtime)
     source_type = fingerprint.get("source", {}).get("type")
     if (
         fingerprint.get("schema_version") == "1.0"
         and source_type in {"repository", "ci"}
     ):
-        return _value(fingerprint.get("runtimes", {}), runtime)
-    return None
+        return _section_values(fingerprint, "runtimes", runtime)
+    return [], False
 
 
 def _major(value):
@@ -37,6 +76,47 @@ def _major(value):
         return None
     m = re.search(r"(?:^|\D)(\d+)(?:\.|$)", str(value))
     return int(m.group(1)) if m else None
+
+
+def _ci_runtime_values(ci: dict, runtime: str) -> list:
+    """CI runtime values to test against a requirement: observed, else declared.
+
+    For conflicting declarations every distinct value is returned; for a
+    conflict whose values were not recorded, none are.
+    """
+    observed = _observed_runtime(ci, runtime)
+    if observed is not None:
+        return [observed]
+    values, _conflicted = _declared_runtime_values(ci, runtime)
+    return [value for value in values if value]
+
+
+def _requirement_violation(
+    runtime: str,
+    requirements: list,
+    requirement_conflicted: bool,
+    ci_values: list,
+) -> int | None:
+    """Evaluate a project requirement against every applicable CI value.
+
+    * 1 if any CI value definitely violates the (single) requirement: that
+      CI job runs an unsupported version regardless of the others.
+    * 0 only if every distinct CI value definitely satisfies it.
+    * None otherwise (unsupported syntax, dynamic/unparsable versions,
+      undecidable ranges, missing CI declaration, conflicting requirements,
+      or a CI conflict whose values are not recorded, which yields no
+      ``ci_values``).
+    """
+    requirements = [value for value in requirements if value]
+    if requirement_conflicted or len(requirements) != 1 or not ci_values:
+        return None
+    evaluate = _REQUIREMENT_EVALUATORS[runtime]
+    results = [evaluate(requirements[0], value) for value in ci_values]
+    if 1 in results:
+        return 1
+    if all(result == 0 for result in results):
+        return 0
+    return None
 
 
 def compare(dev: dict, ci: dict) -> dict[str, Any]:
@@ -71,15 +151,25 @@ def compare(dev: dict, ci: dict) -> dict[str, Any]:
                 if ma is not None and mb is not None:
                     features[f"{runtime}_major_difference"] = abs(ma - mb)
 
-        declared_dev = _declared_runtime(dev, runtime)
-        declared_ci = _declared_runtime(ci, runtime)
-        if declared_dev is not None or declared_ci is not None:
+        dev_values, dev_conflicted = _declared_runtime_values(dev, runtime)
+        ci_values, ci_conflicted = _declared_runtime_values(ci, runtime)
+        if dev_values or ci_values or dev_conflicted or ci_conflicted:
+            # A side with conflicting declarations has no single declared
+            # value, so the comparison is unknown rather than first-wins.
+            comparable = (
+                len(dev_values) == 1
+                and len(ci_values) == 1
+                and not dev_conflicted
+                and not ci_conflicted
+            )
+            declared_dev = dev_values[0] if comparable else None
+            declared_ci = ci_values[0] if comparable else None
             features[f"{runtime}_declaration_version_match"] = (
                 int(str(declared_dev) == str(declared_ci))
-                if declared_dev is not None and declared_ci is not None
+                if comparable
                 else None
             )
-            if declared_dev is not None and declared_ci is not None:
+            if comparable:
                 dev_major, ci_major = _major(declared_dev), _major(declared_ci)
                 if dev_major is not None and ci_major is not None:
                     features[f"{runtime}_declaration_major_difference"] = abs(
@@ -95,29 +185,18 @@ def compare(dev: dict, ci: dict) -> dict[str, Any]:
                 else None
             )
 
-    dev_req = dev.get("requirements", {})
-    ci_runtime = {}
     for runtime in ("node", "python", "java"):
-        value = _observed_runtime(ci, runtime)
-        if value is None:
-            value = _declared_runtime(ci, runtime)
-        if value is not None:
-            ci_runtime[runtime] = {"value": value}
-    for runtime in ("node", "python", "java"):
-        req = _value(dev_req, runtime)
-        actual = _value(ci_runtime, runtime)
-        if req:
-            features[f"{runtime}_requirement_violation"] = None
-            if actual:
-                features[f"{runtime}_requirement_declared"] = 1
-            # Conservative V1: only evaluate simple >=N / exact-N constraints.
-            if actual:
-                m = re.search(r">=\s*(\d+)(?:\.(\d+))?", str(req))
-                if m:
-                    required_major = int(m.group(1))
-                    actual_major = _major(actual)
-                    if actual_major is not None:
-                        features[f"{runtime}_requirement_violation"] = int(actual_major < required_major)
+        req_values, req_conflicted = _section_values(dev, "requirements", runtime)
+        if not req_values and not req_conflicted:
+            continue
+        if not any(req_values) and not req_conflicted:
+            continue  # empty requirement string, as before
+        ci_values = _ci_runtime_values(ci, runtime)
+        features[f"{runtime}_requirement_violation"] = _requirement_violation(
+            runtime, req_values, req_conflicted, ci_values
+        )
+        if ci_values:
+            features[f"{runtime}_requirement_declared"] = 1
 
     dev_dep = _value(dev.get("dependencies", {}), "dependency_count")
     ci_dep = _value(ci.get("dependencies", {}), "dependency_count")

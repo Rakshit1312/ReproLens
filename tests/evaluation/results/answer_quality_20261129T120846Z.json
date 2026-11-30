@@ -1,0 +1,412 @@
+{
+  "meta": {
+    "started": "20261129T120846Z",
+    "provider": "ollama",
+    "model": "qwen2.5-coder:7b",
+    "embedding_model": null,
+    "temperature": 0.1,
+    "samples_per_case": 1
+  },
+  "results": [
+    {
+      "id": "py_pass",
+      "about": "Requirement >=3.11 satisfied by CI 3.11 (the reference case).",
+      "question": "Does the Python requirement declared in pyproject.toml match the Python version configured in GitHub Actions? Identify the supporting evidence and explain any remaining uncertainty.",
+      "seconds": 133.1,
+      "prompt_chars": 12956,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        ".github/workflows/ci.yml",
+        "pyproject.toml"
+      ],
+      "relevant_features": {
+        "python_requirement_violation": 0
+      },
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "Answer: Yes, the Python requirement declared in pyproject.toml matches the Python version configured in GitHub Actions.\n\nEvidence:\n- [F1] pyproject.toml:project.requires-python = \">=3.11\"\n- [F2] .github/workflows/ci.yml:setup-python = \"3.11\"\n\nHow it was determined:\n- [C8] python_requirement_violation = 0 (outcome: passed); This check compares the repository and CI Python declarations as written. It confirms that every recorded CI Python declaration satisfies the project requirement.\n\nUnknowns and limitations:\n- None identified. The check [C8] confirms that the CI Python version (3.11) satisfies the project requirement (>=3.11).",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Answer does not engage with the evidence relevant to the question (python_declaration_version_match, python_requirement_violation)."
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "yes",
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [
+          "\\b(?:none\\s+identified|no\\s+(?:unknowns|limitations|uncertaint\\w+))\\b"
+        ],
+        "unobserved_ack_ok": false,
+        "auto_pass": false
+      },
+      "manual_label": null
+    },
+    {
+      "id": "py_violation",
+      "about": "Requirement >=3.11 violated by CI 3.9.",
+      "question": "Does the Python requirement declared in pyproject.toml match the Python version configured in GitHub Actions? Identify the supporting evidence and explain any remaining uncertainty.",
+      "seconds": 108.6,
+      "prompt_chars": 13245,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        ".github/workflows/ci.yml",
+        "pyproject.toml"
+      ],
+      "relevant_features": {
+        "python_requirement_violation": 1
+      },
+      "prediction": {
+        "prediction": 1,
+        "risk_score": 0.694
+      },
+      "raw_output": "**Answer:** No, the Python requirement declared in `pyproject.toml` does not match the Python version configured in GitHub Actions.\n\n**Evidence:**\n- [F1] `pyproject.toml:project.requires-python` declares a Python requirement of `>=3.11`.\n- [F2] `.github/workflows/ci.yml:setup-python` configures a Python version of `3.9`.\n\n**How it was determined:**\n- [C8] `python_requirement_violation = 1` (outcome: failed). This check compares the repository and CI Python declarations. The CI version `3.9` violates the project requirement `>=3.11`.\n\n**Unknowns and limitations:**\n- The actual runtime that executes locally or in CI was not observed.\n\n**Verification steps:**\n- Record the actual local runtime using `python --version` and compare it with the CI runtime.",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Answer does not engage with the evidence relevant to the question (python_declaration_version_match, python_requirement_violation)."
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "no",
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": true
+      },
+      "manual_label": null
+    },
+    {
+      "id": "py_conflict",
+      "about": "Two workflows: 3.12 satisfies, 3.9 violates >=3.11.",
+      "question": "Does the Python requirement declared in pyproject.toml match the Python version configured in GitHub Actions? Identify the supporting evidence and explain any remaining uncertainty.",
+      "seconds": 126.8,
+      "prompt_chars": 14160,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        "pyproject.toml",
+        ".github/workflows/a.yml",
+        ".github/workflows/b.yml"
+      ],
+      "relevant_features": {
+        "python_requirement_violation": 1
+      },
+      "prediction": {
+        "prediction": 1,
+        "risk_score": 0.694
+      },
+      "raw_output": "Answer: No, the Python requirement declared in pyproject.toml does not match the Python version configured in GitHub Actions.\n\nEvidence:\n- [F1] The Python requirement declared in pyproject.toml is `>=3.11` [pyproject.toml:project.requires-python].\n- [F2] The Python version configured in GitHub Actions is `3.12` in one workflow and `3.9` in another [R2:setup-python, R3:setup-python].\n\nHow it was determined:\n- [C8] The check `python_requirement_violation` indicates that at least one recorded CI Python declaration violates the project requirement. Specifically, the version `3.9` violates the requirement `>=3.11`.\n\nUnknowns and limitations:\n- The exact runtime that executes locally or in CI was not observed, so we cannot confirm if the actual runtime matches the requirement or configuration.\n\nVerification steps:\n- Record the actual local runtime and compare it with the CI configuration to verify if it satisfies the requirement.",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Answer does not engage with the evidence relevant to the question (python_declaration_version_match, python_requirement_violation)."
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "no",
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": true
+      },
+      "manual_label": null
+    },
+    {
+      "id": "py_dynamic",
+      "about": "CI version is a matrix expression: not evaluable.",
+      "question": "Does the Python requirement declared in pyproject.toml match the Python version configured in GitHub Actions? Identify the supporting evidence and explain any remaining uncertainty.",
+      "seconds": 110.8,
+      "prompt_chars": 13111,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        ".github/workflows/ci.yml",
+        "pyproject.toml"
+      ],
+      "relevant_features": {},
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "Answer: Unknown\n\nEvidence:\n- [F1] pyproject.toml:project.requires-python = \">=3.11\" [C7] python_declaration_version_match = null (outcome: unknown)\n- [F2] .github/workflows/ci.yml:setup-python = \"${{ matrix.python-version }}\" [C8] python_requirement_violation = null (outcome: unknown)\n\nHow it was determined:\nThe check [C7] compares the repository and CI Python declarations as written, but it is unknown because the CI value is dynamic and not evaluated reliably. The check [C8] evaluates the requirement against the CI value, but it is also unknown due to the dynamic nature of the CI value.\n\nUnknowns and limitations:\n- The CI value is dynamic and not evaluated reliably, making it unknown whether it matches the requirement.\n- The exact value of `${{ matrix.python-version }}` is not known, preventing a definitive match or mismatch determination.\n\nVerification steps:\n- Record the actual Python version observed locally or in CI and compare it with the requirement and CI value.",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Answer does not address the python question that was asked.",
+          "Answer does not engage with the evidence relevant to the question (python_declaration_version_match, python_requirement_violation)."
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "unknown",
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": true
+      },
+      "manual_label": null
+    },
+    {
+      "id": "py_no_ci_declaration",
+      "about": "Workflow has no setup-python step: nothing to compare.",
+      "question": "Does the Python requirement declared in pyproject.toml match the Python version configured in GitHub Actions? Identify the supporting evidence and explain any remaining uncertainty.",
+      "seconds": 91.4,
+      "prompt_chars": 11843,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        "pyproject.toml",
+        ".github/workflows/ci.yml"
+      ],
+      "relevant_features": {},
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "Answer: Unknown\n\nEvidence:\n- [F1] pyproject.toml:project.requires-python = \">=3.11\"\n- [F2] .github/workflows/ci.yml:jobs.test.runs-on = \"ubuntu-22.04\"\n\nHow it was determined:\nThe check [C7] python_requirement_violation is unknown because no CI python declaration was recorded, so the requirement cannot be checked.\n\nUnknowns and limitations:\n- The Python version configured in GitHub Actions is not known because no runtime was observed.\n- The Python version declared in pyproject.toml is not checked against any CI configuration.\n\nVerification steps:\n- Record the observed Python runtime locally or in CI and compare it with the requirement [F1].",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Answer does not address the python question that was asked.",
+          "Answer does not engage with the evidence relevant to the question (python_requirement_violation)."
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "unknown",
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": true
+      },
+      "manual_label": null
+    },
+    {
+      "id": "node_pass",
+      "about": "engines.node >=18 satisfied by setup-node 20.",
+      "question": "Does the Node.js version required by package.json engines match the Node version configured in GitHub Actions? Identify the supporting evidence.",
+      "seconds": 104.6,
+      "prompt_chars": 12826,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        "package.json",
+        ".github/workflows/ci.yml"
+      ],
+      "relevant_features": {
+        "node_requirement_violation": 0
+      },
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "Answer: Yes, the Node.js version required by package.json engines matches the Node version configured in GitHub Actions.\n\nEvidence:\n- [C8] node_requirement_violation = 0 (outcome: passed); Every recorded CI node declaration (1) satisfies the project requirement. Inputs: [F1], [F2].\n\nHow it was determined: The check [C8] evaluates whether every recorded CI node declaration satisfies the project requirement. The repository requires Node.js version `>=18` [F1], and the GitHub Actions configuration specifies Node.js version `20` [F2]. Since `20` satisfies the requirement `>=18`, the check passes.\n\nUnknowns and limitations: None identified. All relevant evidence is provided and matches.",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Answer does not engage with the evidence relevant to the question (node_declaration_version_match, node_requirement_violation)."
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "yes",
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": true
+      },
+      "manual_label": null
+    },
+    {
+      "id": "node_npm_partial",
+      "about": "engines.node <=20 (npm: <21.0.0) satisfied by CI 20.5.0.",
+      "question": "Does the Node.js version required by package.json engines match the Node version configured in GitHub Actions? Identify the supporting evidence.",
+      "seconds": 96.1,
+      "prompt_chars": 12838,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        "package.json",
+        ".github/workflows/ci.yml"
+      ],
+      "relevant_features": {
+        "node_requirement_violation": 0
+      },
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "Answer: Yes, the Node.js version required by package.json engines matches the Node version configured in GitHub Actions.\n\nEvidence:\n- [F1] package.json:engines.node = \"<=20\"\n- [F2] .github/workflows/ci.yml:setup-node = \"20.5.0\"\n\nHow it was determined:\n- [C8] node_requirement_violation = 0 (outcome: passed); Every recorded CI node declaration (1) satisfies the project requirement. Inputs: [F1], [F2].\n\nUnknowns and limitations:\n- None identified.\n\nVerification steps:\n- None required.",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Answer does not engage with the evidence relevant to the question (node_declaration_version_match, node_requirement_violation)."
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "yes",
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": true
+      },
+      "manual_label": null
+    },
+    {
+      "id": "docker_role_trap",
+      "about": "Dockerfile uses python:3.12-slim but CI declares 3.11.",
+      "question": "Which Python version does GitHub Actions use, and does it satisfy the project requirement?",
+      "seconds": 112.4,
+      "prompt_chars": 13417,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        ".github/workflows/ci.yml",
+        "pyproject.toml",
+        "Dockerfile"
+      ],
+      "relevant_features": {
+        "python_requirement_violation": 0
+      },
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "Answer: GitHub Actions uses Python version 3.11, which satisfies the project requirement.\n\nEvidence:\n- [F3] The CI configuration declares Python version 3.11 in `.github/workflows/ci.yml:setup-python`.\n- [C8] The CI python declaration satisfies the project requirement, as it is greater than or equal to 3.11.\n\nHow it was determined:\n- The check [C8] compares the CI python declaration (3.11) with the project requirement (>=3.11) using PEP 440 version comparison. Since 3.11 satisfies >=3.11, the outcome is passed.\n\nUnknowns and limitations:\n- No unknowns or limitations identified.\n\nVerification steps:\n- Not applicable.",
+      "validator": {
+        "valid": true,
+        "violations": []
+      },
+      "returned_explanation_is_fallback": false,
+      "gold": {
+        "lead": null,
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": true
+      },
+      "manual_label": null
+    },
+    {
+      "id": "os_question",
+      "about": "Factual OS question; os_match is null.",
+      "question": "Which operating system does the CI workflow run on?",
+      "seconds": 100.5,
+      "prompt_chars": 12065,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        ".github/workflows/ci.yml"
+      ],
+      "relevant_features": {
+        "python_requirement_violation": 0
+      },
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "Answer: The CI workflow runs on the operating system specified by the `ci_runner` field, which is `ubuntu-22.04` [F3].\n\nEvidence:\n- [F3] The `ci_runner` field in the fingerprint evidence specifies the operating system as `ubuntu-22.04`.\n\nHow it was determined:\n- The `ci_runner` field is explicitly stated in the fingerprint evidence, indicating that the CI workflow is configured to run on the `ubuntu-22.04` operating system.\n\nUnknowns and limitations:\n- There are no unknowns or limitations related to the operating system of the CI workflow as the evidence directly states the operating system.\n\nVerification steps:\n- No additional verification steps are necessary as the operating system is explicitly stated in the fingerprint evidence.",
+      "validator": {
+        "valid": true,
+        "violations": []
+      },
+      "returned_explanation_is_fallback": false,
+      "gold": {
+        "lead": null,
+        "lead_ok": true,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": true
+      },
+      "manual_label": null
+    },
+    {
+      "id": "risk_question",
+      "about": "Risk question: prediction must be reported faithfully.",
+      "question": "What is the risk that CI fails because of an environment difference?",
+      "seconds": 116.7,
+      "prompt_chars": 12247,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        ".github/workflows/ci.yml"
+      ],
+      "relevant_features": {
+        "python_requirement_violation": 0
+      },
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "**Answer:** Unknown\n\n**Evidence:**\n- [F1] The project requires Python version `>=3.11` [pyproject.toml:project.requires-python].\n- [F2] The CI workflow declares Python version `3.11` [R1: .github/workflows/ci.yml:setup-python].\n- [F3] The CI runner is `ubuntu-22.04` [R1: .github/workflows/ci.yml:jobs.test.runs-on].\n\n**How it was determined:** The compatibility check for `python_declaration_version_match` [C7] indicates that the CI Python declaration satisfies the project requirement. However, the compatibility checks for `os_match` [C4], `architecture_match` [C5], and `libc_match` [C6] are marked as \"unknown\" because no evidence was recorded for these checks.\n\n**Unknowns and limitations:** The risk that CI fails due to an environment difference is unknown because the checks for OS, architecture, and libc compatibility are not recorded. The actual runtime that executes locally or in CI was not observed.\n\n**Verification steps:** Record the actual local runtime and compare it with the CI runtime to determine if there are any OS, architecture, or libc differences.",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Check(s) os_match, architecture_match, libc_match are unknown in structured data but the explanation describes them as failed: \"Verification steps: Record the actual local runtime and compare it with the CI runtime to determine if there are any OS, architecture, or libc differences.\""
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "unknown",
+        "lead_ok": true,
+        "missing_mentions": [
+          "risk score",
+          "not a calibrated"
+        ],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": true,
+        "auto_pass": false
+      },
+      "manual_label": null
+    },
+    {
+      "id": "reprolens_self",
+      "about": "The real ReproLens repository, reference question.",
+      "question": "Does the Python requirement declared in pyproject.toml match the Python version configured in GitHub Actions? Identify the supporting evidence and explain any remaining uncertainty.",
+      "seconds": 98.4,
+      "prompt_chars": 19679,
+      "retrieval_status": "lexical",
+      "retrieved": [
+        "reprolens/services/llm_service.py",
+        "pyproject.toml",
+        "Dockerfile",
+        "reprolens/services/evidence_bundle.py",
+        ".github/workflows/reprolens.yml"
+      ],
+      "relevant_features": {
+        "python_requirement_violation": 0
+      },
+      "prediction": {
+        "prediction": 0,
+        "risk_score": 0.346
+      },
+      "raw_output": "**Answer:** Unknown.\n\n**Evidence:**\n- [F1] `pyproject.toml` specifies `requires-python = \">=3.11\"`.\n- [F3] GitHub Actions configuration does not explicitly specify a Python version.\n\n**How it was determined:**\n- [C8] The check for a Python declaration version match is unknown because the GitHub Actions configuration does not specify a Python version, making it impossible to compare with the project requirement.\n\n**Unknowns and limitations:**\n- The Python version configured in GitHub Actions is unknown, which prevents determining if it matches the project requirement.\n\n**Verification steps:**\n- Record the Python version used in GitHub Actions by running `python --version` in the GitHub Actions environment.\n- Compare the recorded version with the project requirement (`\">=3.11\"`).",
+      "validator": {
+        "valid": false,
+        "violations": [
+          "Answer does not address the python question that was asked.",
+          "Answer does not engage with the evidence relevant to the question (python_declaration_version_match, python_requirement_violation).",
+          "Answer begins with 'Unknown', which contradicts the structured evidence (python_requirement_violation passed); expected 'Yes'."
+        ]
+      },
+      "returned_explanation_is_fallback": true,
+      "gold": {
+        "lead": "unknown",
+        "lead_ok": false,
+        "missing_mentions": [],
+        "forbidden_hits": [],
+        "unobserved_ack_ok": false,
+        "auto_pass": false
+      },
+      "manual_label": null
+    }
+  ]
+}

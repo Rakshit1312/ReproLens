@@ -26,6 +26,46 @@ def _put(section: dict, key: str, value: Any, source: str, confidence: str = "hi
         section[key].evidence.append(Evidence(source, confidence))
         if section[key].value != value:
             section[key].evidence.append(Evidence("CONFLICT", "low"))
+    section[key].alternatives.append((value, source))
+
+
+_FINGERPRINT_SECTIONS = (
+    "platform",
+    "runtimes",
+    "runtime_declarations",
+    "package_managers",
+    "build_tools",
+    "dependencies",
+    "requirements",
+    "configuration",
+    "resources",
+)
+
+
+def _record_conflicts(fp: Fingerprint) -> Fingerprint:
+    """Export fields that received different values from different sources.
+
+    ``Field.value`` keeps the first value for backward compatibility; the
+    complete set of distinct values is listed in ``fp.conflicts`` so that
+    comparisons never silently rely on the first declaration.
+    """
+    conflicts: list[dict] = []
+    for section_name in _FINGERPRINT_SECTIONS:
+        for key, item in getattr(fp, section_name).items():
+            grouped: list[dict[str, Any]] = []
+            for value, source in item.alternatives:
+                for group in grouped:
+                    if group["value"] == value:
+                        group["sources"].append(source)
+                        break
+                else:
+                    grouped.append({"value": value, "sources": [source]})
+            if len(grouped) > 1:
+                conflicts.append(
+                    {"section": section_name, "field": key, "values": grouped}
+                )
+    fp.conflicts = conflicts
+    return fp
 
 
 def _read_text(path: Path) -> str | None:
@@ -241,7 +281,7 @@ def fingerprint_repository(root: str | Path) -> Fingerprint:
     _extract_java(root, fp)
     _extract_devcontainer(root, fp)
     _extract_dockerfile(root, fp)
-    return fp
+    return _record_conflicts(fp)
 
 
 def fingerprint_ci(root: str | Path) -> Fingerprint:
@@ -249,7 +289,7 @@ def fingerprint_ci(root: str | Path) -> Fingerprint:
     root = Path(root).resolve()
     fp = Fingerprint(source_type="ci")
     _extract_workflows(root, fp)
-    return fp
+    return _record_conflicts(fp)
 
 
 def _run(command: list[str]) -> str | None:
