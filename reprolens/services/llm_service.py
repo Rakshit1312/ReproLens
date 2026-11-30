@@ -5,6 +5,7 @@ import math
 import os
 import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -203,6 +204,13 @@ class LLMService:
                     f"content-type {content_type or 'none'}, "
                     f"encoding {encoding or 'none'}, {len(raw)} bytes"
                 )
+                final_url = getattr(response, "geturl", lambda: url)() or url
+                if final_url.split("?")[0] != url.split("?")[0]:
+                    redirected = urllib.parse.urlsplit(final_url)
+                    response_shape += f", redirected to {redirected.netloc}{redirected.path}"
+                if len(raw) <= 32:
+                    # Too short to hold a credential; shows bodies such as "OK".
+                    response_shape += f", body {raw.decode('utf-8', 'replace')!r}"
                 data = _parse_completion_body(raw, encoding)
         except urllib.error.HTTPError as exc:
             detail = _provider_error_detail(exc)

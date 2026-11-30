@@ -78,6 +78,13 @@ def test_streamed_reply(service, monkeypatch):
     assert service.generate("p") == "Answer: Yes."
 
 
+def test_tiny_plain_reply_is_shown(service, monkeypatch):
+    _serve(monkeypatch, b"OK\r\n", {"Content-Type": "text/plain"})
+    with pytest.raises(llm_service.LLMProviderError) as error:
+        service.generate("p")
+    assert "body 'OK\\r\\n'" in error.value.safe_detail
+
+
 def test_unreadable_reply_reports_its_shape_not_its_content(service, monkeypatch):
     _serve(monkeypatch, b"<html>not json</html>", {"Content-Type": "text/html"})
     with pytest.raises(llm_service.LLMProviderError) as error:
