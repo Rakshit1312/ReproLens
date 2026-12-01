@@ -116,3 +116,47 @@ export function searchFromTarget(target) {
   const query = params.toString();
   return query ? `?${query}` : "";
 }
+
+// What the analysis read on the development side, as plain facts with their
+// source file: shown when there is nothing on the CI side to compare with.
+const FACT_LABELS = {
+  docker_base_image: "Docker base image",
+  devcontainer_image: "Dev container image",
+  dependency_count: "Dependencies",
+  lockfile_present: "Lockfile",
+  python: "Python",
+  node: "Node.js",
+  java: "Java",
+  ruby: "Ruby",
+  os: "Operating system",
+  architecture: "Architecture",
+  cpu_cores: "CPU cores",
+};
+const FACT_SECTIONS = {
+  requirements: "requirement",
+  runtime_declarations: "declared",
+  runtimes: "observed",
+  platform: "",
+  dependencies: "",
+  resources: "",
+};
+
+export function developmentFacts(fingerprint) {
+  const facts = [];
+  for (const [section, kind] of Object.entries(FACT_SECTIONS)) {
+    for (const [key, item] of Object.entries(fingerprint?.[section] || {})) {
+      if (item?.value === null || item?.value === undefined || !FACT_LABELS[key]) {
+        continue;
+      }
+      const label = kind ? `${FACT_LABELS[key]} (${kind})` : FACT_LABELS[key];
+      const value = typeof item.value === "boolean" ? (item.value ? "yes" : "no") : String(item.value);
+      const source = item.evidence?.[0]?.source || "";
+      facts.push({ label, value, source: source.startsWith("local:") ? "this computer" : source });
+    }
+  }
+  return facts;
+}
+
+export function hasNoCi(analysis) {
+  return Array.isArray(analysis?.ci_workflow_files) && analysis.ci_workflow_files.length === 0;
+}

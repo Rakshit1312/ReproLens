@@ -45,6 +45,8 @@ import {
   apiErrorMessage,
   buildAnalyzeBody,
   describeViolation,
+  developmentFacts,
+  hasNoCi,
   friendlyError,
   isGithubUrl,
   repositoryLabel,
@@ -793,6 +795,10 @@ export default function App() {
 
   const gate = analysis?.gate || null;
 
+  // No GitHub Actions workflow: there is no CI side to compare, so the gate
+  // has nothing to check (it is not a pass).
+  const noCi = hasNoCi(analysis);
+
   const llmConfigured = STATIC_DATA
     ? Boolean(snapshot?.llm_snapshot)
     : Boolean(apiStatus?.llm?.configured);
@@ -1023,11 +1029,52 @@ f1: Number(
             <span className="analyze-last">
               Showing <strong>{repoName}</strong>
               {lastRun ? ` · ${lastRun.toLocaleTimeString()}` : ""}
-              {gate ? (gate.passed ? " · gate passed" : " · gate FAILED") : ""}
+              {noCi ? " · no CI to check" : gate ? (gate.passed ? " · gate passed" : " · gate FAILED") : ""}
             </span>
           )}
         </div>
       </form>
+    );
+  }
+
+  function renderNoCiNotice() {
+    if (!noCi) {
+      return null;
+    }
+    const facts = developmentFacts(analysis?.development_fingerprint);
+    return (
+      <section className="panel no-ci-notice">
+        <SectionHeader
+          eyebrow="NO CI WORKFLOW FOUND"
+          title={`${repoName} has no CI pipeline to compare with`}
+          description="ReproLens compares the development side with the CI side (GitHub Actions workflows in .github/workflows). This repository has none, so there is no CI environment: every comparison stays unknown and the gate has nothing to check. This is a finding about the repository, not an error."
+        />
+        <div className="no-ci-columns">
+          <div>
+            <strong>What ReproLens read on the development side</strong>
+            {facts.length ? (
+              <ul>
+                {facts.map((fact) => (
+                  <li key={fact.label}>
+                    {fact.label}: <code>{fact.value}</code>
+                    {fact.source && <span className="muted-text"> · {fact.source}</span>}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted-text">No runtime, dependency or platform declaration was found.</p>
+            )}
+          </div>
+          <div>
+            <strong>What would make a comparison possible</strong>
+            <ul>
+              <li>Add a GitHub Actions workflow that sets up the runtime, for example <code>actions/setup-python</code> with <code>python-version</code>.</li>
+              <li>Declare the requirement, for example <code>requires-python</code> in <code>pyproject.toml</code> or <code>engines</code> in <code>package.json</code>.</li>
+              <li>Tick <strong>Compare with this computer</strong> to see your machine's side now.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
     );
   }
 
@@ -1178,6 +1225,8 @@ f1: Number(
       <>
         {renderScenarioBoard()}
 
+        {renderNoCiNotice()}
+
         {gate && !gate.passed && (
           <div className="gate-alert">
             <XCircle size={20} />
@@ -1281,16 +1330,18 @@ f1: Number(
 
           <MetricCard
             label="CI gate"
-            value={gate ? (gate.passed ? "PASS" : "FAIL") : "—"}
+            value={noCi ? "NO CI" : gate ? (gate.passed ? "PASS" : "FAIL") : "—"}
             detail={
-              gate
+              noCi
+                ? "No CI workflow in this repository"
+                : gate
                 ? gate.passed
                   ? "No requirement violation"
                   : `${gate.violations.length} requirement violation(s)`
                 : "Not evaluated"
             }
             icon={Workflow}
-            tone={gate ? (gate.passed ? "risk-low" : "risk-high") : ""}
+            tone={noCi ? "" : gate ? (gate.passed ? "risk-low" : "risk-high") : ""}
           />
         </div>
 
@@ -1493,6 +1544,8 @@ f1: Number(
             </button>
           }
         />
+
+        {renderNoCiNotice()}
 
         <label className="llm-toggle">
           <input
@@ -2219,7 +2272,9 @@ f1: Number(
           description="The same deterministic gate that runs in GitHub Actions (python -m reprolens.ci_summary --gate)."
         />
 
-        <div className={`ci-status ${gate && !gate.passed ? "failed" : ""}`}>
+        {renderNoCiNotice()}
+
+        <div className={`ci-status ${noCi ? "no-ci" : gate && !gate.passed ? "failed" : ""}`}>
           <div className="ci-status-main">
             <div className={`ci-check-icon ${gate && !gate.passed ? "failed" : ""}`}>
               {gate && !gate.passed ? (
@@ -2235,14 +2290,18 @@ f1: Number(
               </span>
 
               <h3>
-                {!gate
+                {noCi
+                  ? "No CI to check: this repository has no CI workflow"
+                  : !gate
                   ? "Gate not evaluated"
                   : gate.passed
                     ? "Gate passed: no requirement violation"
                     : "Gate failed: requirement violation"}
               </h3>
 
-              {gate && !gate.passed ? (
+              {noCi ? (
+                <p>The gate compares requirements with CI versions; with no workflow there is nothing to compare, so it neither passes nor fails.</p>
+              ) : gate && !gate.passed ? (
                 <ul className="gate-violations">
                   {gate.violations.map((violation, index) => (
                     <li key={index}>{describeViolation(violation)}</li>
@@ -2259,10 +2318,10 @@ f1: Number(
 
           <span
             className={`status-pill ${
-              !gate ? "neutral" : gate.passed ? "success" : "risk-high"
+              noCi || !gate ? "neutral" : gate.passed ? "success" : "risk-high"
             }`}
           >
-            {!gate ? "UNKNOWN" : gate.passed ? "PASS" : "FAIL"}
+            {noCi ? "NO CI" : !gate ? "UNKNOWN" : gate.passed ? "PASS" : "FAIL"}
           </span>
         </div>
 
