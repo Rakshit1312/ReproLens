@@ -2242,12 +2242,18 @@ f1: Number(
                 <p>
                   {analysis?.sourcegraph_status === "disabled" || !analysis
                     ? "Sourcegraph was off for this analysis. Tick “Sourcegraph public code search” and press Analyze."
-                    : `Sourcegraph status: ${analysis.sourcegraph_status}.`}
+                    : analysis.sourcegraph_status === "success_empty"
+                      ? "Sourcegraph answered but returned no matching public code this time. sourcegraph.com limits anonymous searches when many arrive at once; press Re-run in a minute. The rest of the analysis is unaffected."
+                      : "Sourcegraph could not be reached for this analysis (network or a busy server). The rest of the analysis is unaffected; press Re-run to try again."}
                 </p>
               </div>
 
               <span className="status-pill neutral">
-                {(analysis?.sourcegraph_status || "off").toUpperCase()}
+                {analysis?.sourcegraph_status === "success_empty"
+                  ? "NO RESULTS"
+                  : analysis?.sourcegraph_status === "disabled" || !analysis
+                    ? "OFF"
+                    : "UNAVAILABLE"}
               </span>
             </div>
           )}
