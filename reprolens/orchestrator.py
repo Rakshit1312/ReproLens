@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .diff import analyze_compatibility
 from .extractor import fingerprint_ci, fingerprint_repository
@@ -11,7 +11,9 @@ from .services.evidence_validator import validate_explanation
 from .services.llm_service import (
     DEFAULT_DIAGNOSIS_QUESTION,
     LLMConfigurationError,
+    LLMProviderError,
     LLMService,
+    LLMTimeoutError,
     grounded_prompt,
 )
 from .services.rag_service import build_repository_retriever
@@ -83,135 +85,119 @@ def analyze_repository(
     sourcegraph_query: str | None = None,
     sourcegraph_anonymous: bool = False,
     compare_local: bool = False,
+    on_step: Callable[[dict[str, Any]], None] | None = None,
+    capture_llm_errors: bool = False,
 ) -> dict[str, Any]:
     """Analyse a local folder or a public GitHub repository URL.
 
     compare_local: use this computer as the development environment (its
     operating system and observed runtimes) in addition to the repository's
     declarations; see local_compare.
+
+    on_step: called with each pipeline stage as it starts and ends (see
+    progress.Steps); the same records are returned in report["steps"].
+
+    capture_llm_errors: record an LLM failure in the report (llm_status
+    "failed", llm_error) instead of raising, so the deterministic results are
+    still returned.
     """
+    from . import progress
+
+    steps = progress.Steps(on_step)
     requested = str(repo)
-    repo = resolve_repository(repo)
-    dev = fingerprint_repository(repo).to_dict()
-    ci = fingerprint_ci(repo).to_dict()
+
+    with steps.run("resolve", "Resolve repository") as step:
+        repo = resolve_repository(repo)
+        step.detail = progress.describe_source(requested, repo)
+
+    with steps.run("dev_fingerprint", "Development fingerprint") as step:
+        dev = fingerprint_repository(repo).to_dict()
+        step.detail = progress.describe_fingerprint(dev)
+
+    with steps.run("ci_fingerprint", "CI fingerprint") as step:
+        ci = fingerprint_ci(repo).to_dict()
+        step.detail = progress.describe_ci(ci, _workflow_files(repo))
+
     if compare_local:
-        from .local_compare import merge_local, with_runner_os
+        with steps.run("local", "This computer") as step:
+            from .local_compare import merge_local, with_runner_os
 
-        dev = merge_local(dev)
-        ci = with_runner_os(ci)
-    compatibility = analyze_compatibility(dev, ci)
+            dev = merge_local(dev)
+            ci = with_runner_os(ci)
+            step.detail = progress.describe_local(dev)
 
-    prediction = predict_repository(
-        compatibility["features"]
-    )
+    with steps.run("compare", "Compare and check compatibility") as step:
+        compatibility = analyze_compatibility(dev, ci)
+        step.detail = progress.describe_compatibility(compatibility)
 
-    retriever = build_repository_retriever(repo)
-    query = question or (
-        "CI workflow runtime version requirements dependencies "
-        "pyproject.toml package.json Dockerfile"
-    )
-    contexts = retriever.retrieve(query, k=top_k)
+    with steps.run("predict", "Risk prediction (prototype model)") as step:
+        prediction = predict_repository(compatibility["features"])
+        step.detail = progress.describe_prediction(prediction)
+
+    with steps.run("retrieve", "Evidence retrieval (RAG)") as step:
+        retriever = build_repository_retriever(repo)
+        query = question or (
+            "CI workflow runtime version requirements dependencies "
+            "pyproject.toml package.json Dockerfile"
+        )
+        contexts = retriever.retrieve(query, k=top_k)
+        step.detail = progress.describe_contexts(contexts, getattr(retriever, "status", "lexical"))
 
     explanation = None
     llm_metadata = None
     llm_validation = None
-    contract_mode = _llm_contract_mode() if use_llm else "prose"
-    if use_llm and contract_mode == "claims":
-        # Phase 4 structured-claims contract: the model proposes claims,
-        # ReproLens validates them and writes the explanation itself.
-        from .services.claims_renderer import explain_with_claims
-
-        llm = LLMService()
-        claims_result = explain_with_claims(
-            llm,
-            question or DEFAULT_DIAGNOSIS_QUESTION,
-            compatibility,
-            prediction,
-            contexts,
-            dev,
-            ci,
-            json_mode=_env_flag("REPROLENS_LLM_JSON_MODE"),
-        )
-        explanation = claims_result.explanation
-        llm_validation = {
-            "valid": claims_result.valid,
-            "violations": claims_result.violations,
-        }
-        llm_metadata = {
-            "provider": llm.provider,
-            "model": llm.model,
-        }
-    elif use_llm:
-        llm = LLMService()
-        # The retrieval query is a keyword string; without a user question the
-        # model is asked for a general diagnosis instead.
-        prompt = grounded_prompt(
-            question or DEFAULT_DIAGNOSIS_QUESTION,
-            compatibility,
-            prediction,
-            contexts,
-            dev,
-            ci,
-        )
-        raw_explanation = llm.generate(prompt)
-
-        # Deterministic post-generation validation.
-        # Checks cited paths and null-feature contradictions against the
-        # structured fingerprint before returning the explanation to the caller.
-        validation = validate_explanation(
-            raw_explanation,
-            development_fingerprint=dev,
-            ci_fingerprint=ci,
-            compatibility=compatibility,
-            contexts=contexts,
-            repo_root=repo,
-            question=question,
-            prediction=prediction,
-        )
-        llm_validation = {
-            "valid": validation.valid,
-            "violations": validation.violations,
-        }
-        if validation.valid:
-            explanation = raw_explanation
-        else:
-            # Surface the safe fallback so callers can distinguish a validated
-            # explanation from one that failed validation.
-            explanation = validation.safe_fallback
-
-        llm_metadata = {
-            "provider": llm.provider,
-            "model": llm.model,
-        }
+    llm_status = "disabled"
+    llm_error = None
+    if not use_llm:
+        steps.skip("llm", "AI explanation and claim validation", "AI explanation not requested")
+    else:
+        try:
+            with steps.run("llm", "AI explanation and claim validation") as step:
+                explanation, llm_validation, llm_metadata = _explain(
+                    question, compatibility, prediction, contexts, dev, ci, repo
+                )
+                llm_status = "generated"
+                step.detail = progress.describe_llm(llm_metadata, llm_validation)
+        except (LLMConfigurationError, LLMTimeoutError, LLMProviderError) as error:
+            if not capture_llm_errors:
+                raise
+            llm_status = "failed"
+            llm_error = progress.safe_llm_error(error)
 
     sourcegraph_results = []
     sourcegraph_status = "disabled"
     sourcegraph_query = sourcegraph_query or _default_sourcegraph_query(repo)
-    if use_sourcegraph:
-        try:
-            remote = (
-                SourcegraphService(allow_anonymous=True)
-                if sourcegraph_anonymous
-                else SourcegraphService()
+    if not use_sourcegraph:
+        steps.skip("sourcegraph", "Sourcegraph public code search", "Sourcegraph not requested")
+    else:
+        with steps.run("sourcegraph", "Sourcegraph public code search") as step:
+            try:
+                remote = (
+                    SourcegraphService(allow_anonymous=True)
+                    if sourcegraph_anonymous
+                    else SourcegraphService()
+                )
+                info = remote.search(
+                    sourcegraph_query,
+                    repo=None,
+                    limit=top_k,
+                )
+                sourcegraph_results = [
+                    {
+                        "path": r.path,
+                        "repository": r.repository,
+                        "preview": r.preview,
+                        "url": _safe_file_url(remote, r.repository, r.path),
+                    }
+                    for r in info
+                ]
+                sourcegraph_status = remote.status
+            except Exception:
+                sourcegraph_results = []
+                sourcegraph_status = "failed"
+            step.detail = progress.describe_sourcegraph(
+                sourcegraph_status, sourcegraph_results, sourcegraph_query
             )
-            info = remote.search(
-                sourcegraph_query,
-                repo=None,
-                limit=top_k,
-            )
-            sourcegraph_results = [
-                {
-                    "path": r.path,
-                    "repository": r.repository,
-                    "preview": r.preview,
-                    "url": _safe_file_url(remote, r.repository, r.path),
-                }
-                for r in info
-            ]
-            sourcegraph_status = remote.status
-        except Exception:
-            sourcegraph_results = []
-            sourcegraph_status = "failed"
 
     from .ci_summary import violations
     from .remote_repo import github_web_url
@@ -236,7 +222,8 @@ def analyze_repository(
         "sourcegraph_results": sourcegraph_results,
         "sourcegraph_status": sourcegraph_status,
         "llm_enabled": use_llm,
-        "llm_status": "generated" if use_llm else "disabled",
+        "llm_status": llm_status,
+        "llm_error": llm_error,
         "explanation": explanation,
         "llm_metadata": llm_metadata,
         "llm_validation": llm_validation,
@@ -262,16 +249,70 @@ def analyze_repository(
         if report["repository_url"]:
             report["repository_url"] += f"/tree/main/demo/fixtures/{scenario}"
 
-    found = violations(report)
-    report["gate"] = {
-        "passed": not found,
-        "violations": found,
-        "rule": (
-            "Fails only on a deterministic requirement violation; the risk "
-            "score and the AI explanation never decide pass or fail."
-        ),
-    }
+    with steps.run("gate", "CI gate (deterministic rule)") as step:
+        found = violations(report)
+        report["gate"] = {
+            "passed": not found,
+            "violations": found,
+            "rule": (
+                "Fails only on a deterministic requirement violation; the risk "
+                "score and the AI explanation never decide pass or fail."
+            ),
+        }
+        step.detail = progress.describe_gate(report)
+    report["steps"] = steps.records
     return report
+
+
+def _explain(question, compatibility, prediction, contexts, dev, ci, repo):
+    """The AI explanation, its validation and model metadata."""
+    contract_mode = _llm_contract_mode()
+    llm = LLMService()
+    metadata = {"provider": llm.provider, "model": llm.model}
+    if contract_mode == "claims":
+        # Phase 4 structured-claims contract: the model proposes claims,
+        # ReproLens validates them and writes the explanation itself.
+        from .services.claims_renderer import explain_with_claims
+
+        claims_result = explain_with_claims(
+            llm,
+            question or DEFAULT_DIAGNOSIS_QUESTION,
+            compatibility,
+            prediction,
+            contexts,
+            dev,
+            ci,
+            json_mode=_env_flag("REPROLENS_LLM_JSON_MODE"),
+        )
+        validation = {"valid": claims_result.valid, "violations": claims_result.violations}
+        return claims_result.explanation, validation, metadata
+
+    # The retrieval query is a keyword string; without a user question the
+    # model is asked for a general diagnosis instead.
+    prompt = grounded_prompt(
+        question or DEFAULT_DIAGNOSIS_QUESTION,
+        compatibility,
+        prediction,
+        contexts,
+        dev,
+        ci,
+    )
+    raw_explanation = llm.generate(prompt)
+    # Deterministic post-generation validation: cited paths and null-feature
+    # contradictions are checked against the structured fingerprint.
+    result = validate_explanation(
+        raw_explanation,
+        development_fingerprint=dev,
+        ci_fingerprint=ci,
+        compatibility=compatibility,
+        contexts=contexts,
+        repo_root=repo,
+        question=question,
+        prediction=prediction,
+    )
+    validation = {"valid": result.valid, "violations": result.violations}
+    # The safe fallback distinguishes a rejected explanation from a validated one.
+    return (raw_explanation if result.valid else result.safe_fallback), validation, metadata
 
 
 def _workflow_files(repo: Path) -> list[str]:

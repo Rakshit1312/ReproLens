@@ -4,13 +4,17 @@ from pathlib import Path
 
 try:
     from fastapi import FastAPI, HTTPException
+    from fastapi.responses import StreamingResponse
     from pydantic import BaseModel
 except ImportError as exc:
     raise RuntimeError(
         "Install the api extra: pip install -e '.[api]'"
     ) from exc
 
+import json
 import os
+import queue
+import threading
 
 from reprolens.orchestrator import (
     RepositoryCloneFailed,
@@ -91,6 +95,59 @@ def analyze(request: AnalyzeRequest):
             detail="LLM provider is unavailable or returned an invalid response."
             + (f" Reason: {reason}" if reason else ""),
         ) from None
+
+
+@app.post("/analyze/stream")
+def analyze_stream(request: AnalyzeRequest):
+    """The analysis as newline-delimited JSON: one line per pipeline step as it
+    starts and ends, then the report ({"type": "result"}) or an error
+    ({"type": "error", "status", "detail"}). An LLM failure does not stop the
+    analysis: the report says llm_status "failed" with a safe llm_error."""
+    events: queue.Queue = queue.Queue()
+
+    def work():
+        try:
+            report = analyze_repository(
+                request.repository.strip() or ".",
+                question=(request.question or "").strip() or None,
+                top_k=request.top_k,
+                use_sourcegraph=request.sourcegraph,
+                use_llm=request.llm,
+                sourcegraph_query=(request.sourcegraph_query or "").strip() or None,
+                sourcegraph_anonymous=True,
+                compare_local=request.local,
+                on_step=lambda record: events.put({"type": "step", **record}),
+                capture_llm_errors=True,
+            )
+            events.put({"type": "result", "report": report})
+        except RepositoryCloneFailed as error:
+            events.put({"type": "error", "status": 422, "detail": str(error)})
+        except RepositoryNotFoundError as error:
+            events.put({"type": "error", "status": 404, "detail": str(error)})
+        except Exception:
+            events.put({"type": "error", "status": 500, "detail": "The analysis stopped unexpectedly."})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def lines():
+        while True:
+            item = events.get()
+            if item is None:
+                return
+            yield json.dumps(item, default=str) + "\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+@app.get("/pipeline")
+def pipeline():
+    """ReproLens's own CI/CD runs and deployments, live from GitHub (cached)."""
+    from reprolens.pipeline_status import pipeline_status
+    from reprolens.remote_repo import github_web_url
+
+    return pipeline_status(github_web_url(Path(__file__).resolve().parents[1]))
 
 
 @app.get("/status")

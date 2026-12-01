@@ -1,10 +1,10 @@
 // What the dashboard asks the API to analyse, and how results are labelled.
 
-// Opens on a built-in demo repository with a real finding, so the dashboard
-// shows a failing gate without any input. "." analyses ReproLens itself.
+// The dashboard opens blank: nothing is analysed until a repository is
+// entered (or a link with ?repo=... is opened). "." analyses ReproLens itself.
 export const DEFAULT_TARGET = {
-  repository: "demo:python-version-mismatch",
-  question: "Does the CI Python version satisfy requires-python?",
+  repository: "",
+  question: "",
   sourcegraph: true,
   // Use the machine running the API as the development environment.
   local: false,
@@ -101,7 +101,7 @@ export function targetFromSearch(search) {
 export function searchFromTarget(target) {
   const params = new URLSearchParams();
   const body = buildAnalyzeBody(target, false);
-  if (body.repository !== DEFAULT_TARGET.repository) {
+  if (String(target?.repository ?? "").trim()) {
     params.set("repo", body.repository);
   }
   if ((body.question || "") !== DEFAULT_TARGET.question) {
