@@ -33,7 +33,12 @@ python -m reprolens.cli fingerprint /path/to/repo --ci
 python -m reprolens.cli fingerprint --local
 python -m reprolens.cli compare dev.json ci.json
 python -m reprolens.cli analyze . --no-sourcegraph
+python -m reprolens.cli analyze https://github.com/pallets/flask --no-sourcegraph
 ```
+
+A public GitHub URL is cloned shallowly into a local cache
+(`REPROLENS_REPO_CACHE`, default: the system temp folder) and analysed like a
+local folder.
 
 Or after installing:
 
@@ -41,6 +46,34 @@ Or after installing:
 pip install -e .
 reprolens fingerprint .
 ```
+
+## Interactive dashboard
+
+```powershell
+pip install -e ".[api]"
+powershell -ExecutionPolicy Bypass -File scripts\start-api.ps1   # asks for an optional LLM key
+npm ci --prefix frontend
+npm --prefix frontend run dev                                    # http://localhost:5173
+```
+
+At the top of every page, enter a local folder or a GitHub URL, an optional
+question, and choose Sourcegraph public code search and the AI explanation,
+then press **Analyze** (or Ctrl+K). The analysis can be shared as a link, for
+example `http://localhost:5173/?repo=https://github.com/pallets/flask&sg=1#ci`.
+
+| Page | Shows |
+|---|---|
+| Overview | Risk score, mismatch signals, evidence count, CI gate result |
+| Analysis | Development vs CI comparison, validated AI explanation |
+| Evidence | Retrieved repository files; Sourcegraph results with links |
+| CI Runs | The deterministic gate (pass/fail with the violation), runtime declarations, links to GitHub Actions |
+| Models, Prediction | Benchmark model comparison and the prototype prediction |
+| Retrieval | The query actually used and the retriever |
+| Developer Tools | Live API, LLM, Sourcegraph and Git status from `GET /status` |
+
+The API: `POST /analyze` (`repository`, `question`, `sourcegraph`, `llm`),
+`GET /status`, `GET /models`, `GET /health`. The GitHub Pages deployment is a
+read-only snapshot of the deployed commit.
 
 ## Optional LLM explanation
 
