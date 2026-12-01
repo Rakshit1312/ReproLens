@@ -78,3 +78,19 @@ def test_status_names_the_project_repository():
     from api import app as api
 
     assert "project_repository_url" in api.status()
+
+
+def test_repository_without_ci_says_so_and_counts_requirements(tmp_path):
+    (tmp_path / "requirements.txt").write_text(
+        "# models\ntorch>=2.0\n\ntransformers>=4.36\n-r extra.txt\nstreamlit\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text("FROM python:3.10-slim\n", encoding="utf-8")
+    report = orchestrator.analyze_repository(tmp_path, use_sourcegraph=False)
+    assert report["ci_workflow_files"] == []
+    deps = report["development_fingerprint"]["dependencies"]["dependency_count"]
+    assert deps["value"] == 3
+    assert deps["evidence"][0]["source"] == "requirements.txt"
+
+
+def test_demo_lists_its_workflow_files():
+    report = orchestrator.analyze_repository("demo:healthy-python", use_sourcegraph=False)
+    assert report["ci_workflow_files"] == [".github/workflows/ci.yml"]

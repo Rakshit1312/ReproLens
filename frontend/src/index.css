@@ -3545,3 +3545,10 @@ a.evidence-card {
 .service-card > div { min-width: 0; }
 .service-card span { overflow-wrap: anywhere; }
 .service-card em { flex-shrink: 0; }
+
+/* Repository without a CI workflow */
+.no-ci-notice { margin-bottom: 18px; border-color: rgba(239, 174, 118, 0.35); background: var(--orange-soft); }
+.no-ci-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin-top: 12px; }
+.no-ci-columns > div > strong { display: block; margin-bottom: 8px; font-size: 13px; }
+.no-ci-columns ul { margin: 0; padding-left: 18px; color: var(--text-soft); font-size: 13px; line-height: 1.8; }
+.ci-status.no-ci { border-color: var(--border); background: var(--panel-soft); }

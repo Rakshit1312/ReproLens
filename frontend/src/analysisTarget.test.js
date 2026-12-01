@@ -90,3 +90,20 @@ test("analysis targets round-trip through the page URL", async () => {
     local: false,
   });
 });
+
+test("development facts are listed with their source", async () => {
+  const { developmentFacts, hasNoCi } = await import("./analysisTarget.js");
+  const facts = developmentFacts({
+    platform: { docker_base_image: { value: "python:3.10-slim", evidence: [{ source: "Dockerfile:FROM" }] } },
+    dependencies: { dependency_count: { value: 19, evidence: [{ source: "requirements.txt" }] } },
+    requirements: { python: { value: ">=3.11", evidence: [{ source: "pyproject.toml" }] } },
+  });
+  assert.deepEqual(facts.map((f) => `${f.label}=${f.value}@${f.source}`), [
+    "Python (requirement)=>=3.11@pyproject.toml",
+    "Docker base image=python:3.10-slim@Dockerfile:FROM",
+    "Dependencies=19@requirements.txt",
+  ]);
+  assert.ok(hasNoCi({ ci_workflow_files: [] }));
+  assert.ok(!hasNoCi({ ci_workflow_files: [".github/workflows/ci.yml"] }));
+  assert.ok(!hasNoCi({}));
+});

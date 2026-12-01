@@ -170,6 +170,22 @@ def _extract_pyproject(root: Path, fp: Fingerprint):
     _put(fp.dependencies, "lockfile_present", any((root / n).is_file() for n in ("poetry.lock", "uv.lock", "pylock.toml")), "pyproject.toml", "high")
 
 
+def _extract_requirements_txt(root: Path, fp: Fingerprint):
+    """Dependency count from requirements.txt when pyproject.toml gave none."""
+    if "dependency_count" in fp.dependencies:
+        return
+    p = root / "requirements.txt"
+    text = _read_text(p) if p.is_file() else None
+    if text is None:
+        return
+    packages = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith(("#", "-"))
+    ]
+    _put(fp.dependencies, "dependency_count", len(packages), "requirements.txt", "high")
+
+
 def _extract_java(root: Path, fp: Fingerprint):
     p = root / "pom.xml"
     if p.is_file():
@@ -278,6 +294,7 @@ def fingerprint_repository(root: str | Path) -> Fingerprint:
     _extract_version_file(root, [".ruby-version"], "ruby", fp)
     _extract_package_json(root, fp)
     _extract_pyproject(root, fp)
+    _extract_requirements_txt(root, fp)
     _extract_java(root, fp)
     _extract_devcontainer(root, fp)
     _extract_dockerfile(root, fp)

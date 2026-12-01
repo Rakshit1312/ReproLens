@@ -224,6 +224,9 @@ def analyze_repository(
         "retrieval_query": query,
         "sourcegraph_query": sourcegraph_query if use_sourcegraph else None,
         "development_source": "repository + this computer" if compare_local else "repository",
+        # GitHub Actions workflow files found; none means there is no CI side
+        # to compare, so every check stays unknown.
+        "ci_workflow_files": _workflow_files(repo),
         "development_fingerprint": dev,
         "ci_fingerprint": ci,
         "compatibility": compatibility,
@@ -269,6 +272,17 @@ def analyze_repository(
         ),
     }
     return report
+
+
+def _workflow_files(repo: Path) -> list[str]:
+    folder = repo / ".github" / "workflows"
+    if not folder.is_dir():
+        return []
+    return sorted(
+        f".github/workflows/{p.name}"
+        for p in folder.iterdir()
+        if p.is_file() and p.suffix.lower() in (".yml", ".yaml")
+    )
 
 
 def _default_sourcegraph_query(repo: Path) -> str:
