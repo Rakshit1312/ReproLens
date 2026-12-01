@@ -17,11 +17,41 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+$busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($busy) {
+    Write-Host "Port $Port is already used by process $($busy.OwningProcess) (probably an older API without the key)." -ForegroundColor Yellow
+    Write-Host "Stop it with:  Stop-Process -Id $($busy.OwningProcess)   then run this script again."
+    exit 1
+}
+
 $python = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) { $python = "python" }
 
+function Get-CleanKey([string]$value) {
+    # Keep printable ASCII only: drops spaces, line breaks and control
+    # characters such as the ^V that Ctrl+V types into a hidden prompt.
+    if (-not $value) { return "" }
+    return (-join ($value.ToCharArray() | Where-Object { [int]$_ -ge 33 -and [int]$_ -le 126 })).Trim('"', "'")
+}
+
 if (-not $NoLlm -and -not $env:REPROLENS_LLM_API_KEY) {
-    Write-Host "Paste with RIGHT-CLICK (Ctrl+V does not paste into a hidden prompt in Windows PowerShell)."
+    # Easiest route: copy the key, then run this script. Pasting into a hidden
+    # prompt fails silently in some terminals (including VS Code's).
+    $clip = ""
+    try { $clip = Get-CleanKey ((Get-Clipboard -Raw) -as [string]) } catch { $clip = "" }
+    if ($clip.Length -ge 20 -and $clip.Length -le 200) {
+        $answer = Read-Host "Use the API key on the clipboard ($($clip.Length) characters)? [Y/n]"
+        if ($answer -notmatch '^[nN]') {
+            $env:REPROLENS_LLM_API_KEY = $clip
+            Write-Host "Key accepted from the clipboard ($($clip.Length) characters)."
+        }
+    }
+    $clip = $null
+}
+
+if (-not $NoLlm -and -not $env:REPROLENS_LLM_API_KEY) {
+    Write-Host "Tip: copy the key and re-run this script to use it from the clipboard."
+    Write-Host "Otherwise paste with RIGHT-CLICK (Ctrl+V does not paste into a hidden prompt in Windows PowerShell)."
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         $secure = Read-Host "LLM API key (input hidden; Enter to skip the AI explanation)" -AsSecureString
         $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
@@ -30,10 +60,8 @@ if (-not $NoLlm -and -not $env:REPROLENS_LLM_API_KEY) {
         } finally {
             [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
         }
-        # Keep printable ASCII only: drops spaces, line breaks and control
-        # characters such as the ^V that Ctrl+V types into this prompt.
-        $plain = (-join ($plain.ToCharArray() | Where-Object { [int]$_ -ge 33 -and [int]$_ -le 126 })).Trim('"', "'")
-        if (-not $plain) { break }
+        $plain = Get-CleanKey $plain
+        if (-not $plain) { Write-Host "No key received (0 characters)."; break }
         if ($plain.Length -lt 20) {
             Write-Host "Only $($plain.Length) characters were received; the paste probably did not work. Try again with right-click."
             continue
@@ -59,7 +87,7 @@ if ($env:REPROLENS_LLM_API_KEY -and -not $NoLlm) {
     Write-Host "AI explanation: on ($env:REPROLENS_LLM_MODEL)"
 } else {
     Remove-Item Env:REPROLENS_LLM_API_KEY -ErrorAction SilentlyContinue
-    Write-Host "AI explanation: off"
+    Write-Host "AI explanation: OFF (no key). Copy your key, press Ctrl+C here and run this script again." -ForegroundColor Yellow
 }
 
 Write-Host "API:       http://127.0.0.1:$Port   (docs: http://127.0.0.1:$Port/docs)"
