@@ -52,6 +52,36 @@ def models_payload() -> dict[str, Any]:
         "models": experiment["results"],
         "cross_validation": compare_models(),
         "external_baseline": external_baseline(),
+        "repeated_runs": repeated_runs(),
+    }
+
+
+REPEATED_RUNS = (
+    Path(__file__).resolve().parents[1]
+    / "docs" / "research" / "repeated_runs" / "results.json"
+)
+
+
+def repeated_runs() -> dict[str, Any] | None:
+    """Repeated runs (mean ± SD) and the ablation, from their results file.
+
+    Produced by docs/research/repeated_runs/repeated_runs_ablation.py; these
+    are the primary results reported in the paper. None when absent.
+    """
+    try:
+        data = json.loads(REPEATED_RUNS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    a = data.get("experiment_a") or {}
+    b = data.get("experiment_b") or {}
+    strip = lambda block: {  # noqa: E731 - keep mean and sd, drop per-run lists
+        name: {metric: {"mean": v["mean"], "sd": v["sd"]} for metric, v in metrics.items()}
+        for name, metrics in (block or {}).items()
+    }
+    return {
+        "experiment_a": {"protocol": a.get("protocol"), "seeds": a.get("seeds"), "models": strip(a.get("models"))},
+        "ablation": {model: strip(variants) for model, variants in (a.get("ablation") or {}).items()},
+        "experiment_b": {"seeds": b.get("seeds"), "models": strip(b.get("models"))} if b else None,
     }
 
 

@@ -3609,3 +3609,12 @@ a.evidence-card {
 .job-steps li.skipped { color: var(--muted); }
 
 .job summary { flex-wrap: wrap; }
+
+/* Ablation bars (Models page) */
+.ablation-bars { display: grid; gap: 8px; margin: 14px 0 6px; }
+.ablation-row { display: grid; grid-template-columns: 200px 1fr 120px; align-items: center; gap: 12px; font-size: 13px; }
+.ablation-row span { color: var(--text-soft); }
+.ablation-row em { font-style: normal; font-variant-numeric: tabular-nums; color: var(--text); text-align: right; }
+.ablation-track { height: 14px; background: var(--panel-soft); border-radius: 7px; overflow: hidden; }
+.ablation-fill { height: 100%; background: var(--green); border-radius: 7px; }
+.ablation-fill.low { background: var(--red); }

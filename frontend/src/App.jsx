@@ -977,20 +977,24 @@ f1: Number(
     );
   }, [models]);
 
-  const cvRows = models?.cross_validation?.results || [];
+  // 10-split means (the reported results); single split if not available.
+  const meanRows = useMemo(() => {
+    const repA = models?.repeated_runs?.experiment_a?.models;
+    if (!repA) {
+      return modelRows;
+    }
+    return ["Logistic Regression", "Decision Tree", "Random Forest", "Rule-Based Baseline"]
+      .filter((name) => repA[name])
+      .map((name) => ({
+        name,
+        accuracy: Number(repA[name].accuracy.mean),
+        precision: Number(repA[name].precision.mean),
+        recall: Number(repA[name].recall.mean),
+        f1: Number(repA[name].f1.mean),
+      }));
+  }, [models, modelRows]);
 
-  const validationChartData = cvRows.map((row) => {
-    const holdout = modelRows.find((item) => item.name === row.model);
-
-    return {
-      name: row.model
-        .replace("Logistic Regression", "Logistic"),
-      holdout: holdout ? Math.round(holdout.accuracy * 100) : null,
-      cv: Math.round(Number(row.accuracy ?? 0) * 100),
-    };
-  });
-
-  const chartData = modelRows.map(
+  const chartData = meanRows.map(
     (model) => ({
       name: model.name
         .replace(
@@ -1804,7 +1808,7 @@ f1: Number(
             <SectionHeader
               eyebrow="MODEL BENCHMARK"
               title="Model performance"
-              description="Preliminary results on the controlled benchmark."
+              description="Mean accuracy and F1 over 10 repeated splits of the controlled benchmark."
               action={
                 <button
                   className="panel-link"
@@ -2088,9 +2092,21 @@ f1: Number(
     }
     const total = (external.train?.rows || 0) + (external.test?.rows || 0);
     const best = (key) =>
-      Math.max(...external.results.map((row) => Number(row[key] ?? 0)));
+      Math.max(...external.results.map((row) => {
+        const rep = row.model === "Random Forest" ? models?.repeated_runs?.experiment_b?.models?.[row.model]?.[key] : null;
+        return Number(rep ? rep.mean : row[key] ?? 0);
+      }));
+    const repB = models?.repeated_runs?.experiment_b?.models || {};
     const metric = (row, key) => {
-      const value = Number(row[key] ?? 0);
+      const rep = row.model === "Random Forest" ? repB[row.model]?.[key] : null;
+      const value = Number(rep ? rep.mean : row[key] ?? 0);
+      if (rep) {
+        return (
+          <span className={value === best(key) && value > 0 ? "best-metric" : ""}>
+            {value.toFixed(4)} ± {Number(rep.sd).toFixed(4)}
+          </span>
+        );
+      }
       return (
         <span className={value === best(key) && value > 0 ? "best-metric" : ""}>
           {value.toFixed(4)}
@@ -2160,8 +2176,9 @@ f1: Number(
 
         <p className="muted-text">
           A random classifier's PR-AUC equals the test failure rate
-          ({Number(external.test.positive_rate).toFixed(4)}). Highlighted values are
-          the best in each column.
+          ({Number(external.test.positive_rate).toFixed(4)}). Random Forest: mean ± SD over seeds
+          42, 43, 44; the Decision Tree gave identical results for all three seeds.
+          Highlighted values are the best in each column. Confusion matrices: seed 42.
         </p>
 
         {external.limitations?.length > 0 && (
@@ -2176,54 +2193,104 @@ f1: Number(
     );
   }
 
+  function meanSd(value, digits = 3) {
+    if (!value) {
+      return "—";
+    }
+    return `${Number(value.mean).toFixed(digits)} ± ${Number(value.sd).toFixed(digits)}`;
+  }
+
   function renderModels() {
+    const repeated = models?.repeated_runs;
+    const repA = repeated?.experiment_a?.models || {};
+    const ablation = repeated?.ablation || {};
+    const order = ["Logistic Regression", "Decision Tree", "Random Forest", "Rule-Based Baseline"];
+    const metricsOrder = ["accuracy", "precision", "recall", "f1"];
+    const bestOf = (metric) =>
+      Math.max(...order.map((name) => Number(repA[name]?.[metric]?.mean ?? -1)));
+    const variantOrder = [
+      "All ten features",
+      "Mismatch-only (5)",
+      "Compatibility-only (5)",
+      "Without runtime",
+      "Without dependency",
+      "Without os",
+      "Without configuration",
+      "Without resources",
+    ];
+    const variantLabel = (v) => v.replace("Without os", "Without operating system");
+    const dtAblation = ablation["Decision Tree"] || {};
+    const lrAblation = ablation["Logistic Regression"] || {};
     return (
       <>
         <SectionHeader
-          eyebrow="MODEL EVALUATION"
+          eyebrow="MODEL EVALUATION · EXPERIMENT A"
           title="Compare prediction approaches"
-          description="Primary results: the stratified 75/25 holdout (random_state 42). An exploratory cross-validation check follows separately."
+          description="Primary results: the stratified 75/25 split repeated over 10 seeds (0–9), reported as mean ± standard deviation. Each test set has only 5 examples, so one wrong prediction moves accuracy by 20 points."
         />
 
         <div className="model-summary">
           <div className="model-summary-card">
             <span>Dataset</span>
-            <strong>
-              {models?.dataset_size ?? "—"}
-            </strong>
-            <small>
-              controlled examples
-            </small>
+            <strong>{models?.dataset_size ?? "—"}</strong>
+            <small>controlled examples (10 failures, 10 passes)</small>
           </div>
-
           <div className="model-summary-card">
-            <span>Training</span>
-            <strong>
-              {models?.training_examples ?? "—"}
-            </strong>
-            <small>examples</small>
+            <span>Per split</span>
+            <strong>{models?.training_examples ?? "—"} / {models?.test_examples ?? "—"}</strong>
+            <small>training / test examples</small>
           </div>
-
           <div className="model-summary-card">
-            <span>Test</span>
-            <strong>
-              {models?.test_examples ?? "—"}
-            </strong>
-            <small>
-              holdout examples
-            </small>
+            <span>Repeats</span>
+            <strong>{repeated?.experiment_a?.seeds?.length ?? "—"}</strong>
+            <small>stratified splits, seeds 0–9</small>
           </div>
-
           <div className="model-summary-card">
-            <span>Evaluation</span>
-            <strong>Holdout</strong>
-            <small>
-              random state 42
-            </small>
+            <span>Reported as</span>
+            <strong>mean ± SD</strong>
+            <small>over the 10 test sets</small>
           </div>
         </div>
 
         <section className="panel">
+          <SectionHeader
+            eyebrow="PRIMARY RESULT"
+            title="10 repeated splits (mean ± SD)"
+            description="Best value in each column highlighted. The Decision Tree is best on accuracy, precision and F1; the rule baseline finds every failure but has the lowest precision."
+          />
+          {Object.keys(repA).length ? (
+            <div className="table-scroll">
+              <table className="feature-table external-table">
+                <thead>
+                  <tr><th>Model</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th></tr>
+                </thead>
+                <tbody>
+                  {order.filter((name) => repA[name]).map((name) => (
+                    <tr key={name}>
+                      <td><strong>{name}</strong></td>
+                      {metricsOrder.map((metric) => (
+                        <td key={metric}>
+                          <span className={Number(repA[name][metric].mean) === bestOf(metric) ? "best-metric" : ""}>
+                            {meanSd(repA[name][metric])}
+                          </span>
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="muted-text">Repeated-run results are not available on this server.</p>
+          )}
+        </section>
+
+        <section className="panel">
+          <SectionHeader
+            eyebrow="ORIGINAL SINGLE SPLIT · RANDOM STATE 42"
+            title="The first reported split"
+            description="One split of 5 test examples. The Decision Tree's 100% here came from a favourable split; the 10-split mean above is the reliable result."
+          />
           <div className="model-table">
             <div className="model-table-head">
               <span>Model</span>
@@ -2232,153 +2299,67 @@ f1: Number(
               <span>Recall</span>
               <span>F1</span>
             </div>
-
             {modelRows.map((model) => (
-              <div
-                className="model-table-row"
-                key={model.name}
-              >
-                <strong>
-                  {model.name ===
-                    "Decision Tree" && (
-                    <span className="best-dot" />
-                  )}
-
-                  {model.name}
-                </strong>
-
-                <span>
-                  {formatPercent(
-                    model.accuracy
-                  )}
-                </span>
-
-                <span>
-                  {formatPercent(
-                    model.precision
-                  )}
-                </span>
-
-                <span>
-                  {formatPercent(
-                    model.recall
-                  )}
-                </span>
-
-                <span className="f1-value">
-                  {formatPercent(
-                    model.f1
-                  )}
-                </span>
+              <div className="model-table-row" key={model.name}>
+                <strong>{model.name}</strong>
+                <span>{formatPercent(model.accuracy)}</span>
+                <span>{formatPercent(model.precision)}</span>
+                <span>{formatPercent(model.recall)}</span>
+                <span className="f1-value">{formatPercent(model.f1)}</span>
               </div>
             ))}
           </div>
         </section>
 
-        <section className="panel">
-          <SectionHeader
-            eyebrow="EXPLORATORY · NOT A PRIMARY RESULT"
-            title="Exploratory 5-fold cross-validation"
-            description="A supplementary stability check on the same 20 examples. It includes two extra model families (SVM, Gradient Boosting) that are not part of the primary comparison. The holdout above is the reported result."
-          />
-
-          <div className="metric-chart validation-metric-chart">
-            <div className="metric-chart-axis">
-              <span>100%</span>
-              <span>75%</span>
-              <span>50%</span>
-              <span>25%</span>
-              <span>0%</span>
-            </div>
-
-            <div className="metric-chart-area">
-              <div className="chart-grid-line line-100" />
-              <div className="chart-grid-line line-75" />
-              <div className="chart-grid-line line-50" />
-              <div className="chart-grid-line line-25" />
-              <div className="chart-grid-line line-0" />
-
-              <div className="chart-columns">
-                {validationChartData.map((row) => (
-                  <div className="chart-column" key={row.name}>
-                    <div className="chart-bars">
-                      {row.holdout !== null && (
-                        <div
-                          className="chart-bar accuracy-bar"
-                          style={{ height: `${Math.max(row.holdout, 2)}%` }}
-                        >
-                          <span>{row.holdout}%</span>
-                        </div>
-                      )}
-
-                      <div
-                        className="chart-bar f1-bar"
-                        style={{ height: `${Math.max(row.cv, 2)}%` }}
-                      >
-                        <span>{row.cv}%</span>
-                      </div>
+        {Object.keys(dtAblation).length > 0 && (
+          <section className="panel">
+            <SectionHeader
+              eyebrow="ABLATION · SAME 10 SPLITS"
+              title="Compatibility carries the signal, not difference"
+              description="Each model retrained with part of the features removed. Mismatch features alone perform below chance because differences occur in both failing and passing examples; compatibility features alone perform best."
+            />
+            <div className="ablation-bars">
+              {variantOrder.filter((v) => dtAblation[v]).map((variant) => {
+                const f1 = Number(dtAblation[variant].f1.mean);
+                return (
+                  <div className="ablation-row" key={variant}>
+                    <span>{variantLabel(variant)}</span>
+                    <div className="ablation-track">
+                      <div className={`ablation-fill ${f1 < 0.5 ? "low" : ""}`} style={{ width: `${Math.max(f1 * 100, 1)}%` }} />
                     </div>
-
-                    <div className="chart-label">
-                      {row.name}
-                    </div>
+                    <em>{meanSd(dtAblation[variant].f1)}</em>
                   </div>
-                ))}
-              </div>
+                );
+              })}
             </div>
-          </div>
-
-          <div className="chart-legend">
-            <span>
-              <i className="legend-dot accuracy-dot" />
-              Holdout Accuracy
-            </span>
-            <span>
-              <i className="legend-dot f1-dot" />
-              5-Fold CV Accuracy
-            </span>
-          </div>
-
-          <div className="model-table">
-            <div className="model-table-head">
-              <span>Model</span>
-              <span>Holdout Acc.</span>
-              <span>CV Acc.</span>
-              <span>Holdout F1</span>
-              <span>CV F1</span>
+            <p className="muted-text">Bars: Decision Tree F1 (mean ± SD over 10 splits).</p>
+            <div className="table-scroll">
+              <table className="feature-table external-table">
+                <thead>
+                  <tr><th>Feature set</th><th>Decision Tree F1</th><th>Decision Tree accuracy</th><th>Logistic Regression F1</th><th>Logistic Regression accuracy</th></tr>
+                </thead>
+                <tbody>
+                  {variantOrder.filter((v) => dtAblation[v]).map((variant) => (
+                    <tr key={variant}>
+                      <td><strong>{variantLabel(variant)}</strong></td>
+                      <td>{meanSd(dtAblation[variant]?.f1)}</td>
+                      <td>{meanSd(dtAblation[variant]?.accuracy)}</td>
+                      <td>{meanSd(lrAblation[variant]?.f1)}</td>
+                      <td>{meanSd(lrAblation[variant]?.accuracy)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            {[
-              { name: "Logistic Regression", holdout: 0.80, holdoutF1: 0.667, cv: 0.90, cvF1: 0.867 },
-              { name: "Decision Tree", holdout: 1.00, holdoutF1: 1.00, cv: 0.95, cvF1: 0.933 },
-              { name: "Random Forest", holdout: 0.80, holdoutF1: 0.667, cv: 0.75, cvF1: 0.533 },
-              { name: "SVM", holdout: null, holdoutF1: null, cv: 0.95, cvF1: 0.933 },
-              { name: "Gradient Boosting", holdout: null, holdoutF1: null, cv: 0.90, cvF1: 0.867 },
-            ].map((row) => (
-              <div className="model-table-row" key={row.name}>
-                <strong>{row.name === "Decision Tree" && <span className="best-dot" />}{row.name}</strong>
-                <span>{formatPercent(row.holdout)}</span>
-                <span>{formatPercent(row.cv)}</span>
-                <span>{formatPercent(row.holdoutF1)}</span>
-                <span className="f1-value">{formatPercent(row.cvF1)}</span>
-              </div>
-            ))}
-          </div>
-
-          <div className="research-note secondary">
-            <Database size={19} />
-            <div>
-              <strong>Exploratory only</strong>
-              <p>Same 20-row controlled dataset as the holdout. These numbers are not reported as results and do not establish real-world generalisation.</p>
-            </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         <div className="two-column">
           <section className="panel">
   <SectionHeader
     eyebrow="BENCHMARK"
     title="Accuracy vs F1"
-    description="Comparison of predictive performance across the controlled holdout."
+    description="Mean over the 10 repeated splits."
   />
 
   <div className="metric-chart">
@@ -2398,7 +2379,7 @@ f1: Number(
       <div className="chart-grid-line line-0" />
 
       <div className="chart-columns">
-        {modelRows.map((model) => (
+        {meanRows.map((model) => (
           <div className="chart-column" key={model.name}>
             <div className="chart-bars">
               <div
