@@ -6,6 +6,8 @@ export const DEFAULT_TARGET = {
   repository: "demo:python-version-mismatch",
   question: "Does the CI Python version satisfy requires-python?",
   sourcegraph: true,
+  // Use the machine running the API as the development environment.
+  local: false,
 };
 
 export function isDemoSpec(repository) {
@@ -27,6 +29,7 @@ export function buildAnalyzeBody(target, llm) {
     top_k: 5,
     sourcegraph: Boolean(target?.sourcegraph),
     llm: Boolean(llm),
+    local: Boolean(target?.local),
   };
 }
 
@@ -91,6 +94,7 @@ export function targetFromSearch(search) {
     sourcegraph: params.has("sg")
       ? params.get("sg") === "1"
       : DEFAULT_TARGET.sourcegraph,
+    local: params.get("local") === "1",
   };
 }
 
@@ -105,6 +109,9 @@ export function searchFromTarget(target) {
   }
   if (body.sourcegraph !== DEFAULT_TARGET.sourcegraph) {
     params.set("sg", body.sourcegraph ? "1" : "0");
+  }
+  if (body.local) {
+    params.set("local", "1");
   }
   const query = params.toString();
   return query ? `?${query}` : "";

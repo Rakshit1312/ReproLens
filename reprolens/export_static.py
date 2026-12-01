@@ -51,7 +51,32 @@ def models_payload() -> dict[str, Any]:
         ),
         "models": experiment["results"],
         "cross_validation": compare_models(),
+        "external_baseline": external_baseline(),
     }
+
+
+EXTERNAL_BASELINE = (
+    Path(__file__).resolve().parents[1]
+    / "docs" / "research" / "gadfpd_baseline" / "gadfpd_baseline_results.json"
+)
+_EXTERNAL_KEYS = (
+    "experiment", "source_sha256", "random_seed", "temporal_cutoff", "feature_names",
+    "train", "test", "repo_leakage", "results", "limitations",
+)
+
+
+def external_baseline() -> dict[str, Any] | None:
+    """Experiment B (GADFPD general CI outcome baseline), from its saved results.
+
+    Read-only: the experiment needs the 185 MB dataset, so the dashboard shows
+    the recorded results. Local file paths are not passed on. None when the
+    results file is absent (for example inside the Docker image).
+    """
+    try:
+        data = json.loads(EXTERNAL_BASELINE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return {key: data[key] for key in _EXTERNAL_KEYS if key in data}
 
 
 def _write(path: Path, data: Any) -> None:

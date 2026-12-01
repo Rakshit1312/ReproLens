@@ -13,7 +13,7 @@ import {
 test("request body trims input and defaults to the API's own folder", () => {
   assert.deepEqual(
     buildAnalyzeBody({ repository: "  ", question: "  ", sourcegraph: 1 }, 0),
-    { repository: ".", question: null, top_k: 5, sourcegraph: true, llm: false }
+    { repository: ".", question: null, top_k: 5, sourcegraph: true, llm: false, local: false }
   );
   assert.equal(
     buildAnalyzeBody({ repository: " https://github.com/a/b ", question: " Why? " }, true).question,
@@ -68,8 +68,8 @@ test("violations read as one sentence", () => {
 test("analysis targets round-trip through the page URL", async () => {
   const { searchFromTarget, targetFromSearch } = await import("./analysisTarget.js");
   for (const target of [
-    { repository: "https://github.com/pallets/flask", question: "Why?", sourcegraph: true },
-    { repository: ".", question: "", sourcegraph: false },
+    { repository: "https://github.com/pallets/flask", question: "Why?", sourcegraph: true, local: false },
+    { repository: ".", question: "", sourcegraph: false, local: true },
   ]) {
     assert.deepEqual(targetFromSearch(searchFromTarget(target)), target);
   }
@@ -79,6 +79,7 @@ test("analysis targets round-trip through the page URL", async () => {
       repository: "demo:python-version-mismatch",
       question: "Does the CI Python version satisfy requires-python?",
       sourcegraph: true,
+      local: false,
     }),
     ""
   );
@@ -86,5 +87,6 @@ test("analysis targets round-trip through the page URL", async () => {
     repository: "demo:python-version-mismatch",
     question: "Does the CI Python version satisfy requires-python?",
     sourcegraph: true,
+    local: false,
   });
 });

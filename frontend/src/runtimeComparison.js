@@ -21,10 +21,19 @@ function formatRuntimeValues(section) {
   return RUNTIMES
     .map(([runtime, label]) => {
       const value = readValue(section, runtime);
-      return value ? `${label} ${value}` : null;
+      return value ? `${label} ${versionOnly(value)}` : null;
     })
     .filter(Boolean)
     .join(" · ");
+}
+
+// "Python 3.14.8" and "v24.1.0" (from `python --version`, `node --version`)
+// are shown as "3.14.8" and "24.1.0" after the runtime label.
+export function versionOnly(value) {
+  return String(value)
+    .trim()
+    .replace(/^(python|node(\.js)?|java|openjdk|ruby)\s+/i, "")
+    .replace(/^v(?=\d)/i, "");
 }
 
 function declaredRuntimes(fingerprint) {

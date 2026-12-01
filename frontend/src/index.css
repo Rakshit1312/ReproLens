@@ -3520,3 +3520,21 @@ a.evidence-card {
 .env-row code { overflow-wrap: anywhere; }
 .env-result { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 8px 0; }
 .env-result small { font-size: 11px; line-height: 1.4; color: var(--muted); }
+
+/* Experiment B panel */
+.external-baseline { margin-top: 18px; }
+.external-stats {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px; margin: 16px 0;
+}
+.external-stats div {
+  display: flex; flex-direction: column; gap: 3px; padding: 12px 14px;
+  background: var(--panel-soft); border: 1px solid var(--border); border-radius: 9px;
+}
+.external-stats span { font-size: 11.5px; color: var(--muted); }
+.external-stats strong { font-size: 20px; }
+.external-stats em { font-size: 11px; font-style: normal; color: var(--text-soft); }
+.table-scroll { overflow-x: auto; }
+.external-table td, .external-table th { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.best-metric { color: var(--green); font-weight: 700; }
+.limitations { margin: 0; padding-left: 18px; color: var(--text-soft); font-size: 13px; line-height: 1.7; }

@@ -82,12 +82,23 @@ def analyze_repository(
     use_llm: bool = False,
     sourcegraph_query: str | None = None,
     sourcegraph_anonymous: bool = False,
+    compare_local: bool = False,
 ) -> dict[str, Any]:
-    """Analyse a local folder or a public GitHub repository URL."""
+    """Analyse a local folder or a public GitHub repository URL.
+
+    compare_local: use this computer as the development environment (its
+    operating system and observed runtimes) in addition to the repository's
+    declarations; see local_compare.
+    """
     requested = str(repo)
     repo = resolve_repository(repo)
     dev = fingerprint_repository(repo).to_dict()
     ci = fingerprint_ci(repo).to_dict()
+    if compare_local:
+        from .local_compare import merge_local, with_runner_os
+
+        dev = merge_local(dev)
+        ci = with_runner_os(ci)
     compatibility = analyze_compatibility(dev, ci)
 
     prediction = predict_repository(
@@ -212,6 +223,7 @@ def analyze_repository(
         "question": question,
         "retrieval_query": query,
         "sourcegraph_query": sourcegraph_query if use_sourcegraph else None,
+        "development_source": "repository + this computer" if compare_local else "repository",
         "development_fingerprint": dev,
         "ci_fingerprint": ci,
         "compatibility": compatibility,

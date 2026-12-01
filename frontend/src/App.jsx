@@ -302,8 +302,8 @@ function RiskRing({ score }) {
         </span>
 
         <p>
-          Probability estimate from the current prototype
-          benchmark model.
+          Risk score from the prototype benchmark model;
+          not a calibrated probability.
         </p>
       </div>
     </div>
@@ -314,13 +314,13 @@ function RiskRing({ score }) {
 // and a repository's files only describe some of them.
 const NOT_COMPARED_REASON = {
   "Observed runtime versions":
-    "Needs the version that actually ran; files only declare versions.",
+    "Needs versions that actually run on both sides; CI logs are not read.",
   "Declared runtime versions":
     "Needs a local pin (.python-version, .nvmrc) to compare with CI.",
   "Runtime requirement check":
     "Needs a requirement (requires-python, engines) and a CI version.",
   "Operating system":
-    "A repository does not declare the developer's operating system.",
+    "A repository does not declare the developer's OS. Tick \"Compare with this computer\".",
   "CI runner configuration":
     "CI-only setting: there is no development counterpart.",
   Dependencies:
@@ -328,7 +328,7 @@ const NOT_COMPARED_REASON = {
   Configuration:
     "Needs the variables the code reads; only CI's are declared.",
   Resources:
-    "Needs CPU and memory figures; neither side records them.",
+    "Needs resource figures on both sides; CI's are not declared.",
 };
 
 function EnvironmentTable({ analysis }) {
@@ -400,9 +400,9 @@ function EnvironmentTable({ analysis }) {
       dev: getFingerprintValue(
         dev,
         "resources",
-        ["cpu", "memory", "resources"],
+        ["cpu_cores", "cpu", "memory", "resources"],
         "Not detected"
-      ),
+      ) + (dev?.resources?.cpu_cores ? " CPU cores" : ""),
       ci: getFingerprintValue(
         ci,
         "resources",
@@ -417,7 +417,11 @@ function EnvironmentTable({ analysis }) {
     <div className="table-shell">
       <div className="env-table-head">
         <span>Signal</span>
-        <span>Development</span>
+        <span>
+          {analysis?.development_source === "repository + this computer"
+            ? "Development (this computer)"
+            : "Development (repository)"}
+        </span>
         <span>CI environment</span>
         <span>Result</span>
       </div>
@@ -952,6 +956,20 @@ f1: Number(
               }
             />
             Sourcegraph public code search
+          </label>
+
+          <label
+            className="analyze-check"
+            title="Use the computer running the API as the development environment: its operating system and the runtime versions installed on it, alongside the repository's files."
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(draft.local)}
+              onChange={(event) =>
+                setDraft({ ...draft, local: event.target.checked })
+              }
+            />
+            Compare with this computer
           </label>
 
           <label
@@ -1508,18 +1526,18 @@ f1: Number(
             </div>
 
             <p>
-              The current model predicts a{" "}
+              The prototype model gives a{" "}
               <strong>
                 {riskLabel(
                   score
                 ).toLowerCase()}
               </strong>{" "}
-              probability of an
+              risk score for an
               environment-induced CI
-              failure. This is a prototype
-              benchmark signal and is not
-              calibrated for production
-              repositories.
+              failure. The score comes from
+              the controlled benchmark and is
+              not a calibrated probability for
+              real repositories.
             </p>
           </div>
 
@@ -1632,13 +1650,108 @@ f1: Number(
     );
   }
 
+  function renderExternalBaseline() {
+    const external = models?.external_baseline;
+    if (!external?.results?.length) {
+      return null;
+    }
+    const total = (external.train?.rows || 0) + (external.test?.rows || 0);
+    const best = (key) =>
+      Math.max(...external.results.map((row) => Number(row[key] ?? 0)));
+    const metric = (row, key) => {
+      const value = Number(row[key] ?? 0);
+      return (
+        <span className={value === best(key) && value > 0 ? "best-metric" : ""}>
+          {value.toFixed(4)}
+        </span>
+      );
+    };
+    const percent = (value) => `${(Number(value) * 100).toFixed(2)}%`;
+    return (
+      <section className="panel external-baseline">
+        <SectionHeader
+          eyebrow="EXPERIMENT B · EXTERNAL BASELINE"
+          title="General CI outcome prediction on GADFPD"
+          description={`${total.toLocaleString()} labelled GitHub Actions runs, ${external.feature_names?.length ?? 14} commit-and-workflow metadata features, chronological 80/20 split (cutoff ${external.temporal_cutoff}), random seed ${external.random_seed}. Recorded results; the 185 MB dataset is not re-run here.`}
+        />
+
+        <div className="research-note">
+          <AlertTriangle size={19} />
+          <div>
+            <strong>A different task: not comparable with the controlled benchmark above.</strong>
+            <p>
+              This measures general CI outcome (success vs failure) from
+              metadata. GADFPD has no environment fingerprints and no
+              root-cause labels, so it does not evaluate environment-induced
+              failure prediction.
+            </p>
+          </div>
+        </div>
+
+        <div className="external-stats">
+          <div><span>Runs</span><strong>{total.toLocaleString()}</strong></div>
+          <div><span>Train</span><strong>{external.train.rows.toLocaleString()}</strong><em>{percent(external.train.positive_rate)} failures</em></div>
+          <div><span>Test</span><strong>{external.test.rows.toLocaleString()}</strong><em>{percent(external.test.positive_rate)} failures</em></div>
+          <div><span>Repos in both partitions</span><strong>{external.repo_leakage?.shared_repos ?? "?"}</strong><em>possible per-repository leakage</em></div>
+        </div>
+
+        <div className="table-scroll">
+          <table className="feature-table external-table">
+            <thead>
+              <tr>
+                <th>Model</th><th>Precision</th><th>Recall</th><th>F1</th>
+                <th>Bal. acc.</th><th>ROC-AUC</th><th>PR-AUC</th>
+                <th>TN</th><th>FP</th><th>FN</th><th>TP</th>
+              </tr>
+            </thead>
+            <tbody>
+              {external.results.map((row) => {
+                const [[tn, fp], [fn, tp]] = row.confusion_matrix || [[0, 0], [0, 0]];
+                return (
+                  <tr key={row.model}>
+                    <td><strong>{row.model}</strong></td>
+                    <td>{metric(row, "precision")}</td>
+                    <td>{metric(row, "recall")}</td>
+                    <td>{metric(row, "f1")}</td>
+                    <td>{metric(row, "balanced_accuracy")}</td>
+                    <td>{metric(row, "roc_auc")}</td>
+                    <td>{metric(row, "pr_auc")}</td>
+                    <td>{tn.toLocaleString()}</td>
+                    <td>{fp.toLocaleString()}</td>
+                    <td>{fn.toLocaleString()}</td>
+                    <td>{tp.toLocaleString()}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <p className="muted-text">
+          A random classifier's PR-AUC equals the test failure rate
+          ({Number(external.test.positive_rate).toFixed(4)}). Highlighted values are
+          the best in each column.
+        </p>
+
+        {external.limitations?.length > 0 && (
+          <details className="raw-json">
+            <summary>Limitations ({external.limitations.length})</summary>
+            <ul className="limitations">
+              {external.limitations.map((item) => <li key={item}>{item}</li>)}
+            </ul>
+          </details>
+        )}
+      </section>
+    );
+  }
+
   function renderModels() {
     return (
       <>
         <SectionHeader
           eyebrow="MODEL EVALUATION"
           title="Compare prediction approaches"
-          description="Primary holdout results with a supplementary 5-fold cross-validation robustness check."
+          description="Primary results: the stratified 75/25 holdout (random_state 42). An exploratory cross-validation check follows separately."
         />
 
         <div className="model-summary">
@@ -1733,9 +1846,9 @@ f1: Number(
 
         <section className="panel">
           <SectionHeader
-            eyebrow="ROBUSTNESS CHECK"
-            title="Holdout vs 5-Fold CV"
-            description="The holdout is the primary benchmark; cross-validation checks stability across different splits."
+            eyebrow="EXPLORATORY · NOT A PRIMARY RESULT"
+            title="Exploratory 5-fold cross-validation"
+            description="A supplementary stability check on the same 20 examples. It includes two extra model families (SVM, Gradient Boosting) that are not part of the primary comparison. The holdout above is the reported result."
           />
 
           <div className="metric-chart validation-metric-chart">
@@ -1823,8 +1936,8 @@ f1: Number(
           <div className="research-note secondary">
             <Database size={19} />
             <div>
-              <strong>Preliminary controlled benchmark</strong>
-              <p>Both evaluations use the same 20-row controlled dataset. These results do not establish real-world generalization.</p>
+              <strong>Exploratory only</strong>
+              <p>Same 20-row controlled dataset as the holdout. These numbers are not reported as results and do not establish real-world generalisation.</p>
             </div>
           </div>
         </section>
@@ -1951,6 +2064,8 @@ f1: Number(
             </div>
           </section>
         </div>
+
+        {renderExternalBaseline()}
       </>
     );
   }
