@@ -1,10 +1,16 @@
 // What the dashboard asks the API to analyse, and how results are labelled.
 
+// Opens on a built-in demo repository with a real finding, so the dashboard
+// shows a failing gate without any input. "." analyses ReproLens itself.
 export const DEFAULT_TARGET = {
-  repository: ".",
-  question: "",
-  sourcegraph: false,
+  repository: "demo:python-version-mismatch",
+  question: "Does the CI Python version satisfy requires-python?",
+  sourcegraph: true,
 };
+
+export function isDemoSpec(repository) {
+  return /^demo:/i.test(String(repository ?? "").trim());
+}
 
 export const EXAMPLE_REPOSITORIES = [
   { label: "This project", repository: "." },
@@ -31,6 +37,9 @@ export function isGithubUrl(repository) {
 }
 
 export function repositoryLabel(analysis) {
+  if (isDemoSpec(analysis?.requested_repository)) {
+    return `demo · ${analysis.requested_repository.trim().slice(5)}`;
+  }
   const url = analysis?.repository_url;
   if (url) {
     return url.replace(/^https:\/\/github\.com\//, "");
@@ -78,8 +87,10 @@ export function targetFromSearch(search) {
   const params = new URLSearchParams(search || "");
   return {
     repository: params.get("repo") || DEFAULT_TARGET.repository,
-    question: params.get("q") || "",
-    sourcegraph: params.get("sg") === "1",
+    question: params.has("q") ? params.get("q") : DEFAULT_TARGET.question,
+    sourcegraph: params.has("sg")
+      ? params.get("sg") === "1"
+      : DEFAULT_TARGET.sourcegraph,
   };
 }
 
@@ -89,11 +100,11 @@ export function searchFromTarget(target) {
   if (body.repository !== DEFAULT_TARGET.repository) {
     params.set("repo", body.repository);
   }
-  if (body.question) {
-    params.set("q", body.question);
+  if ((body.question || "") !== DEFAULT_TARGET.question) {
+    params.set("q", body.question || "");
   }
-  if (body.sourcegraph) {
-    params.set("sg", "1");
+  if (body.sourcegraph !== DEFAULT_TARGET.sourcegraph) {
+    params.set("sg", body.sourcegraph ? "1" : "0");
   }
   const query = params.toString();
   return query ? `?${query}` : "";

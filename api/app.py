@@ -124,6 +124,14 @@ def status():
     }
 
 
+@app.get("/scenarios")
+def scenarios():
+    """The built-in demo repositories, each analysed deterministically."""
+    from reprolens.demo_scenarios import scenario_summaries
+
+    return {"scenarios": scenario_summaries()}
+
+
 @app.get("/models")
 def models():
     """

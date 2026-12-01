@@ -109,6 +109,33 @@ const SECONDARY = [
   { id: "developer", label: "Developer Tools", icon: Terminal },
 ];
 
+function featureLabel(name) {
+  const text = name.replaceAll("_", " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// A compatibility feature as [text, tone] for the Prediction page.
+function describeFeature(name, value) {
+  if (value === null || value === undefined) {
+    return ["unknown (no evidence)", "unknown"];
+  }
+  if (name.endsWith("_requirement_violation")) {
+    return value === 1 ? ["VIOLATED", "bad"] : ["satisfied", "good"];
+  }
+  if (name.endsWith("_match")) {
+    return value === 1 ? ["match", "good"] : ["DIFFERS", "warn"];
+  }
+  if (name.endsWith("_declared")) {
+    return value === 1 ? ["declared", "good"] : ["not declared", "unknown"];
+  }
+  if (name.endsWith("_major_difference")) {
+    return value === 0
+      ? ["0 (same major version)", "good"]
+      : [`${value} major version(s) apart`, "warn"];
+  }
+  return [String(value), ""];
+}
+
 function formatPercent(value) {
   if (
     value === undefined ||
@@ -496,6 +523,16 @@ export default function App() {
 
   const [lastRun, setLastRun] = useState(null);
 
+  // Built-in demo repositories, each analysed deterministically by the API.
+  const [scenarios, setScenarios] = useState(null);
+
+  // True while the AI explanation for the analysis on screen is generated.
+  const [aiPending, setAiPending] = useState(false);
+
+  // Only the latest request may update the page (a slow AI answer for an
+  // older repository must not replace a newer analysis).
+  const runRef = useRef(0);
+
   const repoInputRef = useRef(null);
 
   const fetchStatus = useCallback(async () => {
@@ -550,10 +587,13 @@ export default function App() {
     return { analysisData, modelsData, statusData };
   }, [fetchStatus]);
 
+  // llm: true, false, or "auto" (AI on when the API has a key configured).
+  // With AI, the deterministic result is shown first (about a second) and the
+  // AI explanation replaces it when ready (10-20 seconds).
   const loadData = useCallback(async (llm, request) => {
-    try {
-      const { analysisData, modelsData, meta, statusData } =
-        await fetchData(llm, request);
+    const run = ++runRef.current;
+    const current = () => run === runRef.current;
+    const apply = ({ analysisData, modelsData, meta, statusData }) => {
       setError("");
       setAnalysis(analysisData);
       setModels(modelsData);
@@ -570,15 +610,59 @@ export default function App() {
           `${window.location.pathname}${searchFromTarget(request)}${window.location.hash}`
         );
       }
-      return true;
+    };
+
+    let first;
+    try {
+      first = await fetchData(STATIC_DATA ? llm === true : false, request);
+      if (!current()) {
+        return false;
+      }
+      apply(first);
     } catch (err) {
-      setError(friendlyError(err));
-      // The API may have been restarted with a different configuration.
-      void fetchStatus().then((statusData) => setApiStatus(statusData));
+      if (current()) {
+        setError(friendlyError(err));
+        // The API may have been restarted with a different configuration.
+        void fetchStatus().then((statusData) => setApiStatus(statusData));
+      }
       return false;
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (current()) {
+        setLoading(false);
+        setRefreshing(false);
+        setAiPending(false);
+      }
+    }
+
+    const wantAi = !STATIC_DATA && (
+      llm === "auto" ? Boolean(first.statusData?.llm?.configured) : llm === true
+    );
+    if (llm === "auto") {
+      setUseLlm(wantAi);
+    }
+    if (!wantAi) {
+      return true;
+    }
+
+    setAiPending(true);
+    try {
+      const second = await fetchData(true, request);
+      if (current()) {
+        apply(second);
+      }
+      return true;
+    } catch (err) {
+      if (current()) {
+        setError(
+          `Deterministic results are shown. The AI explanation failed: ${friendlyError(err)}`
+        );
+        void fetchStatus().then((statusData) => setApiStatus(statusData));
+      }
+      return false;
+    } finally {
+      if (current()) {
+        setAiPending(false);
+      }
     }
   }, [fetchData, fetchStatus]);
 
@@ -590,6 +674,12 @@ export default function App() {
 
   function runDraft() {
     void rerun(useLlm, draft);
+  }
+
+  function runScenario(row) {
+    const next = { ...draft, repository: row.repository, question: row.question || "" };
+    setDraft(next);
+    void rerun(useLlm && llmConfigured, next);
   }
 
   function focusRepository() {
@@ -608,41 +698,39 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // First load: the default analysis, with AI when the API has a key.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadData("auto", INITIAL_TARGET);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadData]);
+
+  const loadScenarios = useCallback(async () => {
+    if (STATIC_DATA) {
+      return fetchJson(`${DATA_BASE}/scenarios.json`, "Scenarios")
+        .then((body) => body.scenarios || [])
+        .catch(() => []);
+    }
+    try {
+      const response = await fetch(`${API}/scenarios`);
+      return response.ok ? (await response.json()).scenarios || [] : [];
+    } catch {
+      return [];
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
-
-    fetchData(false, INITIAL_TARGET)
-      .then(({ analysisData, modelsData, meta, statusData }) => {
-        if (active) {
-          setError("");
-          setAnalysis(analysisData);
-          setModels(modelsData);
-          setSnapshot(meta || null);
-          setApiStatus(statusData || null);
-          setLastRun(new Date());
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setError(friendlyError(err));
-          void fetchStatus().then((statusData) => {
-            if (active && statusData) {
-              setApiStatus(statusData);
-            }
-          });
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      });
-
+    void loadScenarios().then((rows) => {
+      if (active) {
+        setScenarios(rows);
+      }
+    });
     return () => {
       active = false;
     };
-  }, [fetchData, fetchStatus]);
+  }, [loadScenarios]);
 
   const score = Number(
     analysis?.prediction?.risk_score || 0
@@ -893,10 +981,141 @@ f1: Number(
     );
   }
 
+  function renderScenarioBoard() {
+    if (!scenarios?.length) {
+      return null;
+    }
+    const showing = String(analysis?.requested_repository ?? "");
+    return (
+      <section className="panel scenario-board">
+        <SectionHeader
+          eyebrow="LIVE DEMO"
+          title="What ReproLens catches"
+          description="Four small repositories, analysed live by the API when this page opened. Click one to see its full analysis, Sourcegraph evidence and AI explanation."
+        />
+        <div className="scenario-grid">
+          {scenarios.map((row) => {
+            const kind = !row.gate_passed
+              ? "fail"
+              : row.runtime_status === "mismatch"
+                ? "warn"
+                : "pass";
+            const Icon = kind === "fail" ? XCircle : kind === "warn" ? AlertTriangle : CheckCircle2;
+            return (
+              <button
+                type="button"
+                key={row.id}
+                className={`scenario-card ${kind} ${showing === row.repository ? "selected" : ""}`}
+                disabled={STATIC_DATA || refreshing}
+                onClick={() => runScenario(row)}
+              >
+                <div className="scenario-top">
+                  <span className={`scenario-badge ${kind}`}>
+                    <Icon size={14} />
+                    {kind === "fail" ? "GATE FAILS" : kind === "warn" ? "PASS · WARNING" : "PASS"}
+                  </span>
+                  <span className="scenario-risk">risk {formatPercent(row.risk_score)}</span>
+                </div>
+                <strong>{row.title}</strong>
+                <span className="scenario-story">{row.story}</span>
+                <span className="scenario-finding">{row.finding}</span>
+                <span className="scenario-open">
+                  {showing === row.repository ? "Shown below" : "Analyse"}
+                  <ArrowRight size={13} />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
+
+  function renderAiPanel({ compact = false } = {}) {
+    if (aiPending) {
+      return (
+        <section className="panel llm-explanation">
+          <SectionHeader
+            eyebrow="AI EXPLANATION"
+            title="Generating the explanation…"
+            description={`${apiStatus?.llm?.model || "The LLM"} is explaining this analysis; every claim is then checked by the validator (10-20 seconds).`}
+            action={<RefreshCw size={18} className="spin" />}
+          />
+        </section>
+      );
+    }
+    if (!analysis?.explanation) {
+      if (!compact) {
+        return null;
+      }
+      return (
+        <section className="panel llm-explanation muted">
+          <SectionHeader
+            eyebrow="AI EXPLANATION"
+            title="AI explanation is off"
+            description={
+              llmConfigured
+                ? "Tick \"AI explanation\" above and press Analyze."
+                : "Start the API with an LLM key (scripts/start-api.ps1) to add an explanation."
+            }
+          />
+        </section>
+      );
+    }
+    const valid = analysis.llm_validation?.valid;
+    return (
+      <section className="panel llm-explanation">
+        <SectionHeader
+          eyebrow="AI EXPLANATION"
+          title={compact ? `Why: ${repoName}` : "LLM analysis"}
+          description={[
+            analysis.llm_metadata?.provider,
+            analysis.llm_metadata?.model,
+            valid
+              ? "every claim matched the evidence"
+              : "a claim did not match the evidence, so verified results are appended",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          action={
+            analysis.llm_validation && (
+              <span className={`status-pill ${valid ? "success" : "risk-medium"}`}>
+                {valid ? "ACCEPTED BY VALIDATOR" : "PARTLY REJECTED · VERIFIED FALLBACK"}
+              </span>
+            )
+          }
+        />
+        <pre className={`explanation-text ${compact ? "compact" : ""}`}>
+          {analysis.explanation}
+        </pre>
+        {compact && (
+          <button className="panel-link" onClick={() => setActive("analysis")}>
+            Full analysis
+            <ArrowRight size={14} />
+          </button>
+        )}
+      </section>
+    );
+  }
+
   function renderOverview() {
     return (
       <>
-        <div className="hero">
+        {renderScenarioBoard()}
+
+        {gate && !gate.passed && (
+          <div className="gate-alert">
+            <XCircle size={20} />
+            <div>
+              <strong>CI gate fails for {repoName}</strong>
+              {gate.violations.map((violation, index) => (
+                <span key={index}>{describeViolation(violation)}</span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="hero compact-hero">
           <div>
             <div className="hero-kicker">
               <span className="live-dot" />
@@ -999,6 +1218,8 @@ f1: Number(
             tone={gate ? (gate.passed ? "risk-low" : "risk-high") : ""}
           />
         </div>
+
+        {renderAiPanel({ compact: true })}
 
         <div className="dashboard-grid">
           <section className="panel span-two">
@@ -1302,34 +1523,7 @@ f1: Number(
           </div>
         </div>
 
-        {analysis?.explanation && (
-          <section className="panel llm-explanation">
-            <SectionHeader
-              eyebrow="GROUNDED EXPLANATION"
-              title="LLM analysis"
-              description={[
-                analysis.llm_metadata?.provider,
-                analysis.llm_metadata?.model,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              action={
-                analysis.llm_validation && (
-                  <span
-                    className={`status-pill ${
-                      analysis.llm_validation.valid ? "success" : "risk-medium"
-                    }`}
-                  >
-                    {analysis.llm_validation.valid
-                      ? "ACCEPTED BY VALIDATOR"
-                      : "REJECTED · EVIDENCE-ONLY FALLBACK"}
-                  </span>
-                )
-              }
-            />
-            <pre className="explanation-text">{analysis.explanation}</pre>
-          </section>
-        )}
+        {renderAiPanel()}
 
         <section className="panel">
           <SectionHeader
@@ -2058,18 +2252,56 @@ f1: Number(
 
           <section className="panel">
             <span className="eyebrow">
-              MODEL OUTPUT
+              SIGNALS FOUND IN THE REPOSITORY
             </span>
-
-            <pre className="json-box">
-              {JSON.stringify(
-                analysis?.prediction || {},
-                null,
-                2
-              )}
-            </pre>
+            <table className="feature-table">
+              <thead>
+                <tr><th>Check</th><th>Result</th></tr>
+              </thead>
+              <tbody>
+                {Object.entries(features).map(([name, value]) => {
+                  const [text, tone] = describeFeature(name, value);
+                  return (
+                    <tr key={name}>
+                      <td>{featureLabel(name)}</td>
+                      <td><span className={`feature-value ${tone}`}>{text}</span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </section>
         </div>
+
+        <section className="panel">
+          <span className="eyebrow">
+            MODEL INPUTS
+          </span>
+          <p className="muted-text">
+            The prototype model was trained on a controlled benchmark with
+            binary inputs. Inputs marked "default" were unknown for this
+            repository and use the benchmark default, so they do not imply
+            compatibility.
+          </p>
+          <div className="model-input-grid">
+            {Object.entries(analysis?.prediction?.features || {}).map(([name, value]) => {
+              const unknown = (analysis?.prediction?.unknown_input_features || []).includes(name);
+              return (
+                <div className={`model-input ${unknown ? "unknown" : ""}`} key={name}>
+                  <span>{featureLabel(name)}</span>
+                  <strong>{value}</strong>
+                  <em>{unknown ? "default" : "from repository"}</em>
+                </div>
+              );
+            })}
+          </div>
+          <details className="raw-json">
+            <summary>Raw model output (JSON)</summary>
+            <pre className="json-box">
+              {JSON.stringify(analysis?.prediction || {}, null, 2)}
+            </pre>
+          </details>
+        </section>
       </>
     );
   }

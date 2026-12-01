@@ -33,7 +33,15 @@ def resolve_repository(repo: str | Path) -> Path:
     fingerprint is empty and the result would look like a genuine low-risk
     analysis.
     """
+    from .demo_scenarios import SCENARIOS, is_demo_spec, parse_demo_spec, scenario_path
     from .remote_repo import RepositoryCloneError, clone_github_repository, parse_github_url
+
+    if isinstance(repo, str) and is_demo_spec(repo):
+        scenario = parse_demo_spec(repo)
+        if scenario is None:
+            names = ", ".join(s["id"] for s in SCENARIOS)
+            raise RepositoryNotFoundError(f"Unknown demo scenario. Available: {names}.")
+        return scenario_path(scenario).resolve()
 
     github = parse_github_url(str(repo)) if isinstance(repo, str) else None
     if github:

@@ -74,6 +74,9 @@ def export(out_dir: Path, repo: Path, llm: bool, question: str) -> dict[str, Any
     }
     _write(out_dir / "analysis.json", analyze_repository(repo, use_sourcegraph=False))
     _write(out_dir / "models.json", models_payload())
+    from .demo_scenarios import scenario_summaries
+
+    _write(out_dir / "scenarios.json", {"scenarios": scenario_summaries()})
     if llm:
         try:
             result = analyze_repository(repo, question=question, use_sourcegraph=False,

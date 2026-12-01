@@ -35,6 +35,10 @@ test("repository label prefers the GitHub name", () => {
   );
   assert.equal(repositoryLabel({ repository: "E:\\Projects\\demo" }), "demo");
   assert.equal(repositoryLabel(null), "repository");
+  assert.equal(
+    repositoryLabel({ requested_repository: "demo:node-engine-mismatch", repository: "C:/x/node-engine-mismatch" }),
+    "demo · node-engine-mismatch"
+  );
 });
 
 test("API error detail is shown when present", async () => {
@@ -63,8 +67,24 @@ test("violations read as one sentence", () => {
 
 test("analysis targets round-trip through the page URL", async () => {
   const { searchFromTarget, targetFromSearch } = await import("./analysisTarget.js");
-  const target = { repository: "https://github.com/pallets/flask", question: "Why?", sourcegraph: true };
-  assert.deepEqual(targetFromSearch(searchFromTarget(target)), target);
-  assert.equal(searchFromTarget({ repository: ".", question: "", sourcegraph: false }), "");
-  assert.deepEqual(targetFromSearch(""), { repository: ".", question: "", sourcegraph: false });
+  for (const target of [
+    { repository: "https://github.com/pallets/flask", question: "Why?", sourcegraph: true },
+    { repository: ".", question: "", sourcegraph: false },
+  ]) {
+    assert.deepEqual(targetFromSearch(searchFromTarget(target)), target);
+  }
+  // The default (the failing demo, Sourcegraph on) is a clean URL.
+  assert.equal(
+    searchFromTarget({
+      repository: "demo:python-version-mismatch",
+      question: "Does the CI Python version satisfy requires-python?",
+      sourcegraph: true,
+    }),
+    ""
+  );
+  assert.deepEqual(targetFromSearch(""), {
+    repository: "demo:python-version-mismatch",
+    question: "Does the CI Python version satisfy requires-python?",
+    sourcegraph: true,
+  });
 });

@@ -1,0 +1,9 @@
+{
+  "name": "web-dashboard",
+  "version": "2.1.0",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": { "build": "vite build", "test": "node --test" },
+  "dependencies": { "react": "^19.0.0", "react-dom": "^19.0.0" },
+  "devDependencies": { "vite": "^6.0.0" }
+}
