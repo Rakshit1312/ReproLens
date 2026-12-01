@@ -3505,3 +3505,18 @@ a.evidence-card {
 .model-input em { font-size: 11px; font-style: normal; color: var(--green); }
 .model-input.unknown em { color: var(--muted); }
 .raw-json summary { cursor: pointer; color: var(--purple-light); font-size: 13px; margin-bottom: 10px; }
+
+/* Result column wide enough for "NOT COMPARED", with the reason underneath. */
+.env-table-head,
+.env-row {
+  grid-template-columns:
+    minmax(130px, .8fr)
+    minmax(150px, 1fr)
+    minmax(150px, 1fr)
+    minmax(190px, 1fr);
+  min-width: 0;
+  column-gap: 14px;
+}
+.env-row code { overflow-wrap: anywhere; }
+.env-result { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 8px 0; }
+.env-result small { font-size: 11px; line-height: 1.4; color: var(--muted); }

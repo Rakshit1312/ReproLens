@@ -310,6 +310,27 @@ function RiskRing({ score }) {
   );
 }
 
+// Why a row could not be compared: each check needs evidence on both sides,
+// and a repository's files only describe some of them.
+const NOT_COMPARED_REASON = {
+  "Observed runtime versions":
+    "Needs the version that actually ran; files only declare versions.",
+  "Declared runtime versions":
+    "Needs a local pin (.python-version, .nvmrc) to compare with CI.",
+  "Runtime requirement check":
+    "Needs a requirement (requires-python, engines) and a CI version.",
+  "Operating system":
+    "A repository does not declare the developer's operating system.",
+  "CI runner configuration":
+    "CI-only setting: there is no development counterpart.",
+  Dependencies:
+    "Needs a resolved install (lockfile or install log) on both sides.",
+  Configuration:
+    "Needs the variables the code reads; only CI's are declared.",
+  Resources:
+    "Needs CPU and memory figures; neither side records them.",
+};
+
 function EnvironmentTable({ analysis }) {
   const dev = analysis?.development_fingerprint || {};
   const ci = analysis?.ci_fingerprint || {};
@@ -409,8 +430,12 @@ function EnvironmentTable({ analysis }) {
 
           <code>{row.ci}</code>
 
-          <span>
+          <span className="env-result">
             <CompatibilityStatus status={row.status} />
+            {(row.status === "unknown" || !row.status) &&
+              NOT_COMPARED_REASON[row.label] && (
+                <small>{NOT_COMPARED_REASON[row.label]}</small>
+              )}
           </span>
         </div>
       ))}
