@@ -113,11 +113,15 @@ def status():
         }
     except LLMConfigurationError:
         pass
+    from reprolens.remote_repo import github_web_url
+
     sourcegraph = SourcegraphService(allow_anonymous=True)
     return {
         "status": "ok",
         "version": app.version,
         "working_directory": str(Path.cwd()),
+        # ReproLens's own GitHub repository (its CI/CD runs and pull requests).
+        "project_repository_url": github_web_url(Path(__file__).resolve().parents[1]),
         "llm": llm,
         "sourcegraph": {
             "endpoint": sourcegraph.endpoint,

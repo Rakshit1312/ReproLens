@@ -17,6 +17,10 @@ class SourcegraphResult:
     raw: dict[str, Any]
 
 
+SEARCH_TIMEOUT = "15s"  # passed to Sourcegraph in the query
+HTTP_TIMEOUT = 25  # seconds; the connection itself
+
+
 class SourcegraphService:
     """Adapter for Sourcegraph's supported Streaming Search API."""
 
@@ -74,6 +78,10 @@ class SourcegraphService:
         if not self.token and not (self.allow_anonymous and self.is_public_instance):
             return None, "unavailable"
 
+        # Sourcegraph stops the search itself after SEARCH_TIMEOUT, so a slow
+        # query returns partial results instead of stalling the analysis.
+        if "timeout:" not in query:
+            query = f"{query} timeout:{SEARCH_TIMEOUT}"
         params = urllib.parse.urlencode(
             {
                 "q": f"{query} count:{limit}",
@@ -88,7 +96,7 @@ class SourcegraphService:
             headers["Authorization"] = f"token {self.token}"
         request = urllib.request.Request(endpoint, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
                 body = response.read().decode("utf-8")
             return self._parse_stream(body, limit), "success"
         except urllib.error.HTTPError:

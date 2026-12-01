@@ -112,7 +112,11 @@ if ($env:REPROLENS_LLM_API_KEY -and -not $NoLlm) {
     if (-not $env:REPROLENS_LLM_PROVIDER) { $env:REPROLENS_LLM_PROVIDER = "openai-compatible" }
     if (-not $env:REPROLENS_LLM_BASE_URL) { $env:REPROLENS_LLM_BASE_URL = $BaseUrl }
     if (-not $env:REPROLENS_LLM_MODEL) { $env:REPROLENS_LLM_MODEL = $Model }
-    if (-not $env:REPROLENS_LLM_TIMEOUT) { $env:REPROLENS_LLM_TIMEOUT = "90" }
+    # Interactive use: give up on a busy model after about a minute (30 s per
+    # attempt, one retry) so the dashboard never waits minutes. CI keeps the
+    # library defaults (90 s, three retries).
+    if (-not $env:REPROLENS_LLM_TIMEOUT) { $env:REPROLENS_LLM_TIMEOUT = "30" }
+    if (-not $env:REPROLENS_LLM_RETRIES) { $env:REPROLENS_LLM_RETRIES = "1" }
     $env:REPROLENS_LLM_CONTRACT = "claims"
     $env:REPROLENS_LLM_JSON_MODE = "1"
     Write-Host "AI explanation: on ($env:REPROLENS_LLM_MODEL)"

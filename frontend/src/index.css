@@ -3538,3 +3538,10 @@ a.evidence-card {
 .external-table td, .external-table th { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .best-metric { color: var(--green); font-weight: 700; }
 .limitations { margin: 0; padding-left: 18px; color: var(--text-soft); font-size: 13px; line-height: 1.7; }
+
+.llm-explanation.ai-failed { border-color: rgba(239, 174, 118, 0.35); background: var(--orange-soft); }
+
+/* Long values (URLs) wrap instead of running into the status badge. */
+.service-card > div { min-width: 0; }
+.service-card span { overflow-wrap: anywhere; }
+.service-card em { flex-shrink: 0; }

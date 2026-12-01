@@ -438,7 +438,11 @@ function EnvironmentTable({ analysis }) {
             <CompatibilityStatus status={row.status} />
             {(row.status === "unknown" || !row.status) &&
               NOT_COMPARED_REASON[row.label] && (
-                <small>{NOT_COMPARED_REASON[row.label]}</small>
+                <small>
+                  {/build matrix/.test(String(row.ci))
+                    ? "CI takes this version from a build matrix, which ReproLens does not expand yet."
+                    : NOT_COMPARED_REASON[row.label]}
+                </small>
               )}
           </span>
         </div>
@@ -558,6 +562,10 @@ export default function App() {
   // True while the AI explanation for the analysis on screen is generated.
   const [aiPending, setAiPending] = useState(false);
 
+  // Why the AI explanation for the analysis on screen failed (the verified
+  // results stay on screen); empty when it did not fail.
+  const [aiError, setAiError] = useState("");
+
   // Only the latest request may update the page (a slow AI answer for an
   // older repository must not replace a newer analysis).
   const runRef = useRef(0);
@@ -642,6 +650,7 @@ export default function App() {
     };
 
     let first;
+    setAiError("");
     try {
       first = await fetchData(STATIC_DATA ? llm === true : false, request);
       if (!current()) {
@@ -682,9 +691,7 @@ export default function App() {
       return true;
     } catch (err) {
       if (current()) {
-        setError(
-          `Deterministic results are shown. The AI explanation failed: ${friendlyError(err)}`
-        );
+        setAiError(friendlyError(err).replace(/^Analysis:\s*/, ""));
         void fetchStatus().then((statusData) => setApiStatus(statusData));
       }
       return false;
@@ -1081,9 +1088,34 @@ f1: Number(
           <SectionHeader
             eyebrow="AI EXPLANATION"
             title="Generating the explanation…"
-            description={`${apiStatus?.llm?.model || "The LLM"} is explaining this analysis; every claim is then checked by the validator (10-20 seconds).`}
+            description={`${apiStatus?.llm?.model || "The LLM"} is explaining this analysis; every claim is then checked by the validator. Usually 10-20 seconds, at most about a minute when the model is busy. The verified results below are already final.`}
             action={<RefreshCw size={18} className="spin" />}
           />
+        </section>
+      );
+    }
+    if (aiError && !analysis?.explanation) {
+      return (
+        <section className="panel llm-explanation ai-failed">
+          <SectionHeader
+            eyebrow="AI EXPLANATION"
+            title="AI explanation unavailable right now"
+            description="The verified results on this page are complete; only the AI's written explanation is missing. The model is sometimes busy for a few seconds, so trying again usually works."
+            action={
+              <button
+                className="secondary-button"
+                disabled={refreshing || aiPending}
+                onClick={() => {
+                  setUseLlm(true);
+                  void rerun(true, target);
+                }}
+              >
+                <RefreshCw size={15} />
+                Try again
+              </button>
+            }
+          />
+          <p className="muted-text">Reason: {aiError}</p>
         </section>
       );
     }
@@ -2172,9 +2204,12 @@ f1: Number(
   }
 
   function renderCI() {
-    const actionsUrl = analysis?.repository_url
-      ? `${analysis.repository_url}/actions`
-      : null;
+    // ReproLens's own repository: its CI/CD is what the "pipeline" panel
+    // describes, whichever repository is being analysed.
+    const projectUrl = STATIC_DATA
+      ? analysis?.repository_url
+      : apiStatus?.project_repository_url;
+    const actionsUrl = projectUrl ? `${projectUrl}/actions` : null;
 
     return (
       <>
@@ -2242,7 +2277,7 @@ f1: Number(
             <small>
               {analysis?.repository_url ? (
                 <a href={analysis.repository_url} target="_blank" rel="noreferrer">
-                  Open on GitHub
+                  {analysis?.demo_scenario ? "Open demo folder on GitHub" : "Open on GitHub"}
                 </a>
               ) : (
                 "local folder"
@@ -2315,9 +2350,9 @@ f1: Number(
 
         <section className="panel">
           <SectionHeader
-            eyebrow="GITHUB ACTIONS"
-            title="Live pipeline"
-            description="On every push and pull request: tests, this analysis with an AI explanation and Sourcegraph evidence, a PR comment, the gate, and a Docker build. Main deploys the image to GHCR and this dashboard to GitHub Pages."
+            eyebrow="REPROLENS'S OWN CI/CD"
+            title="Live pipeline of this project"
+            description="Every push and pull request to the ReproLens repository runs: the tests, this same analysis of ReproLens itself with an AI explanation and Sourcegraph evidence, a pull-request comment, the gate, and a Docker build. Merging to main publishes the Docker image to GHCR and this dashboard to GitHub Pages."
           />
 
           <div className="ci-links">
@@ -2327,14 +2362,14 @@ f1: Number(
                   <ExternalLink size={14} />
                   GitHub Actions runs
                 </a>
-                <a className="secondary-button" href={`${analysis.repository_url}/pulls`} target="_blank" rel="noreferrer">
+                <a className="secondary-button" href={`${projectUrl}/pulls?q=is%3Apr`} target="_blank" rel="noreferrer">
                   <ExternalLink size={14} />
                   Pull requests (bot comments)
                 </a>
               </>
             ) : (
               <span className="muted-text">
-                This folder has no GitHub remote, so there are no Actions runs to link.
+                The ReproLens repository link is not available.
               </span>
             )}
             {STATIC_DATA && snapshot?.run_url && (
@@ -2639,7 +2674,15 @@ f1: Number(
               <code>GET</code>
               <span>/models</span>
               <em>
-                Model benchmark results
+                Model benchmark results (Experiment A and B)
+              </em>
+            </div>
+
+            <div>
+              <code>GET</code>
+              <span>/scenarios</span>
+              <em>
+                The four built-in demo repositories, analysed
               </em>
             </div>
           </div>
@@ -2729,9 +2772,11 @@ f1: Number(
             <span>
               {STATIC_DATA
                 ? `snapshot · ${(snapshot?.commit || "").slice(0, 7)}`
-                : analysis?.repository_url
-                  ? "GitHub"
-                  : "local folder"}
+                : analysis?.demo_scenario
+                  ? "built-in demo repository"
+                  : analysis?.repository_url
+                    ? "GitHub"
+                    : "local folder"}
             </span>
           </div>
 

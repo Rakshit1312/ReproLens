@@ -60,3 +60,21 @@ def test_scenarios_endpoint():
     body = api.scenarios()
     assert len(body["scenarios"]) == len(demo_scenarios.SCENARIOS)
     assert all(row["repository"].startswith("demo:") for row in body["scenarios"])
+
+
+def test_demo_report_links_to_its_folder_not_the_whole_project(monkeypatch):
+    from reprolens import remote_repo
+
+    monkeypatch.setattr(remote_repo, "github_web_url", lambda path: "https://github.com/o/r")
+    report = orchestrator.analyze_repository("demo:node-engine-mismatch", use_sourcegraph=False)
+    assert report["demo_scenario"] == "node-engine-mismatch"
+    assert report["repository_url"] == (
+        "https://github.com/o/r/tree/main/demo/fixtures/node-engine-mismatch"
+    )
+
+
+def test_status_names_the_project_repository():
+    pytest.importorskip("fastapi")
+    from api import app as api
+
+    assert "project_repository_url" in api.status()

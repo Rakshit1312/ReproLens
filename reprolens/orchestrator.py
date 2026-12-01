@@ -249,6 +249,16 @@ def analyze_repository(
             "by evidence."
         ),
     }
+    from .demo_scenarios import parse_demo_spec
+
+    scenario = parse_demo_spec(requested)
+    if scenario:
+        # A built-in demo lives in this project's demo/fixtures folder: link to
+        # that folder, not to the whole project.
+        report["demo_scenario"] = scenario
+        if report["repository_url"]:
+            report["repository_url"] += f"/tree/main/demo/fixtures/{scenario}"
+
     found = violations(report)
     report["gate"] = {
         "passed": not found,
@@ -266,8 +276,9 @@ def _default_sourcegraph_query(repo: Path) -> str:
     if (repo / "pyproject.toml").is_file():
         return r"file:pyproject\.toml requires-python lang:toml"
     if (repo / "package.json").is_file():
-        return r"file:package\.json engines node"
-    return r"file:^\.github/workflows/ runs-on"
+        # lang:json keeps the search fast (a bare "engines node" took ~60 s).
+        return r'file:package\.json "engines" lang:json'
+    return r"file:^\.github/workflows/ runs-on lang:yaml"
 
 
 def _safe_file_url(service: Any, repository: str | None, path: str) -> str:

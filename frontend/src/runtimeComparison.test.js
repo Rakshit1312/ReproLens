@@ -182,3 +182,9 @@ test("observed runtime strings show only the version", async () => {
   assert.equal(versionOnly("3.11"), "3.11");
   assert.equal(versionOnly(">=20"), ">=20");
 });
+
+test("matrix expressions are described, not shown raw", async () => {
+  const { versionOnly, isExpression } = await import("./runtimeComparison.js");
+  assert.ok(isExpression("${{ matrix.python }}"));
+  assert.equal(versionOnly("${{ matrix.python }}"), "from a build matrix (not expanded)");
+});

@@ -86,12 +86,12 @@ def test_sourcegraph_stream_success_is_authenticated_and_repository_scoped(monke
 
     request, timeout = requests[0]
     query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(request.full_url).query))
-    assert query["q"] == "repo:example/reprolens SourcegraphService count:2"
+    assert query["q"] == "repo:example/reprolens SourcegraphService timeout:15s count:2"
     assert query["v"] == "V3"
     assert query["display"] == "2"
     assert request.get_header("Accept") == "text/event-stream"
     assert request.get_header("Authorization") == "token test-token"
-    assert timeout == 30
+    assert timeout == 25
     assert results[0].path == "reprolens/orchestrator.py"
     assert results[0].preview == "SourcegraphService"
     assert service.status == "success_with_results"
