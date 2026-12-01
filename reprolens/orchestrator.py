@@ -82,12 +82,23 @@ def analyze_repository(
     use_llm: bool = False,
     sourcegraph_query: str | None = None,
     sourcegraph_anonymous: bool = False,
+    compare_local: bool = False,
 ) -> dict[str, Any]:
-    """Analyse a local folder or a public GitHub repository URL."""
+    """Analyse a local folder or a public GitHub repository URL.
+
+    compare_local: use this computer as the development environment (its
+    operating system and observed runtimes) in addition to the repository's
+    declarations; see local_compare.
+    """
     requested = str(repo)
     repo = resolve_repository(repo)
     dev = fingerprint_repository(repo).to_dict()
     ci = fingerprint_ci(repo).to_dict()
+    if compare_local:
+        from .local_compare import merge_local, with_runner_os
+
+        dev = merge_local(dev)
+        ci = with_runner_os(ci)
     compatibility = analyze_compatibility(dev, ci)
 
     prediction = predict_repository(
@@ -212,6 +223,7 @@ def analyze_repository(
         "question": question,
         "retrieval_query": query,
         "sourcegraph_query": sourcegraph_query if use_sourcegraph else None,
+        "development_source": "repository + this computer" if compare_local else "repository",
         "development_fingerprint": dev,
         "ci_fingerprint": ci,
         "compatibility": compatibility,
@@ -237,6 +249,16 @@ def analyze_repository(
             "by evidence."
         ),
     }
+    from .demo_scenarios import parse_demo_spec
+
+    scenario = parse_demo_spec(requested)
+    if scenario:
+        # A built-in demo lives in this project's demo/fixtures folder: link to
+        # that folder, not to the whole project.
+        report["demo_scenario"] = scenario
+        if report["repository_url"]:
+            report["repository_url"] += f"/tree/main/demo/fixtures/{scenario}"
+
     found = violations(report)
     report["gate"] = {
         "passed": not found,
@@ -254,8 +276,9 @@ def _default_sourcegraph_query(repo: Path) -> str:
     if (repo / "pyproject.toml").is_file():
         return r"file:pyproject\.toml requires-python lang:toml"
     if (repo / "package.json").is_file():
-        return r"file:package\.json engines node"
-    return r"file:^\.github/workflows/ runs-on"
+        # lang:json keeps the search fast (a bare "engines node" took ~60 s).
+        return r'file:package\.json "engines" lang:json'
+    return r"file:^\.github/workflows/ runs-on lang:yaml"
 
 
 def _safe_file_url(service: Any, repository: str | None, path: str) -> str:

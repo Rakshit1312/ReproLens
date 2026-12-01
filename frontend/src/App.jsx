@@ -302,13 +302,34 @@ function RiskRing({ score }) {
         </span>
 
         <p>
-          Probability estimate from the current prototype
-          benchmark model.
+          Risk score from the prototype benchmark model;
+          not a calibrated probability.
         </p>
       </div>
     </div>
   );
 }
+
+// Why a row could not be compared: each check needs evidence on both sides,
+// and a repository's files only describe some of them.
+const NOT_COMPARED_REASON = {
+  "Observed runtime versions":
+    "Needs versions that actually run on both sides; CI logs are not read.",
+  "Declared runtime versions":
+    "Needs a local pin (.python-version, .nvmrc) to compare with CI.",
+  "Runtime requirement check":
+    "Needs a requirement (requires-python, engines) and a CI version.",
+  "Operating system":
+    "A repository does not declare the developer's OS. Tick \"Compare with this computer\".",
+  "CI runner configuration":
+    "CI-only setting: there is no development counterpart.",
+  Dependencies:
+    "Needs a resolved install (lockfile or install log) on both sides.",
+  Configuration:
+    "Needs the variables the code reads; only CI's are declared.",
+  Resources:
+    "Needs resource figures on both sides; CI's are not declared.",
+};
 
 function EnvironmentTable({ analysis }) {
   const dev = analysis?.development_fingerprint || {};
@@ -379,9 +400,9 @@ function EnvironmentTable({ analysis }) {
       dev: getFingerprintValue(
         dev,
         "resources",
-        ["cpu", "memory", "resources"],
+        ["cpu_cores", "cpu", "memory", "resources"],
         "Not detected"
-      ),
+      ) + (dev?.resources?.cpu_cores ? " CPU cores" : ""),
       ci: getFingerprintValue(
         ci,
         "resources",
@@ -396,7 +417,11 @@ function EnvironmentTable({ analysis }) {
     <div className="table-shell">
       <div className="env-table-head">
         <span>Signal</span>
-        <span>Development</span>
+        <span>
+          {analysis?.development_source === "repository + this computer"
+            ? "Development (this computer)"
+            : "Development (repository)"}
+        </span>
         <span>CI environment</span>
         <span>Result</span>
       </div>
@@ -409,8 +434,16 @@ function EnvironmentTable({ analysis }) {
 
           <code>{row.ci}</code>
 
-          <span>
+          <span className="env-result">
             <CompatibilityStatus status={row.status} />
+            {(row.status === "unknown" || !row.status) &&
+              NOT_COMPARED_REASON[row.label] && (
+                <small>
+                  {/build matrix/.test(String(row.ci))
+                    ? "CI takes this version from a build matrix, which ReproLens does not expand yet."
+                    : NOT_COMPARED_REASON[row.label]}
+                </small>
+              )}
           </span>
         </div>
       ))}
@@ -529,6 +562,10 @@ export default function App() {
   // True while the AI explanation for the analysis on screen is generated.
   const [aiPending, setAiPending] = useState(false);
 
+  // Why the AI explanation for the analysis on screen failed (the verified
+  // results stay on screen); empty when it did not fail.
+  const [aiError, setAiError] = useState("");
+
   // Only the latest request may update the page (a slow AI answer for an
   // older repository must not replace a newer analysis).
   const runRef = useRef(0);
@@ -613,6 +650,7 @@ export default function App() {
     };
 
     let first;
+    setAiError("");
     try {
       first = await fetchData(STATIC_DATA ? llm === true : false, request);
       if (!current()) {
@@ -653,9 +691,7 @@ export default function App() {
       return true;
     } catch (err) {
       if (current()) {
-        setError(
-          `Deterministic results are shown. The AI explanation failed: ${friendlyError(err)}`
-        );
+        setAiError(friendlyError(err).replace(/^Analysis:\s*/, ""));
         void fetchStatus().then((statusData) => setApiStatus(statusData));
       }
       return false;
@@ -930,6 +966,20 @@ f1: Number(
           </label>
 
           <label
+            className="analyze-check"
+            title="Use the computer running the API as the development environment: its operating system and the runtime versions installed on it, alongside the repository's files."
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(draft.local)}
+              onChange={(event) =>
+                setDraft({ ...draft, local: event.target.checked })
+              }
+            />
+            Compare with this computer
+          </label>
+
+          <label
             className={`analyze-check ${llmConfigured ? "" : "disabled"}`}
             title={
               llmConfigured
@@ -1038,9 +1088,34 @@ f1: Number(
           <SectionHeader
             eyebrow="AI EXPLANATION"
             title="Generating the explanation…"
-            description={`${apiStatus?.llm?.model || "The LLM"} is explaining this analysis; every claim is then checked by the validator (10-20 seconds).`}
+            description={`${apiStatus?.llm?.model || "The LLM"} is explaining this analysis; every claim is then checked by the validator. Usually 10-20 seconds, at most about a minute when the model is busy. The verified results below are already final.`}
             action={<RefreshCw size={18} className="spin" />}
           />
+        </section>
+      );
+    }
+    if (aiError && !analysis?.explanation) {
+      return (
+        <section className="panel llm-explanation ai-failed">
+          <SectionHeader
+            eyebrow="AI EXPLANATION"
+            title="AI explanation unavailable right now"
+            description="The verified results on this page are complete; only the AI's written explanation is missing. The model is sometimes busy for a few seconds, so trying again usually works."
+            action={
+              <button
+                className="secondary-button"
+                disabled={refreshing || aiPending}
+                onClick={() => {
+                  setUseLlm(true);
+                  void rerun(true, target);
+                }}
+              >
+                <RefreshCw size={15} />
+                Try again
+              </button>
+            }
+          />
+          <p className="muted-text">Reason: {aiError}</p>
         </section>
       );
     }
@@ -1483,18 +1558,18 @@ f1: Number(
             </div>
 
             <p>
-              The current model predicts a{" "}
+              The prototype model gives a{" "}
               <strong>
                 {riskLabel(
                   score
                 ).toLowerCase()}
               </strong>{" "}
-              probability of an
+              risk score for an
               environment-induced CI
-              failure. This is a prototype
-              benchmark signal and is not
-              calibrated for production
-              repositories.
+              failure. The score comes from
+              the controlled benchmark and is
+              not a calibrated probability for
+              real repositories.
             </p>
           </div>
 
@@ -1607,13 +1682,108 @@ f1: Number(
     );
   }
 
+  function renderExternalBaseline() {
+    const external = models?.external_baseline;
+    if (!external?.results?.length) {
+      return null;
+    }
+    const total = (external.train?.rows || 0) + (external.test?.rows || 0);
+    const best = (key) =>
+      Math.max(...external.results.map((row) => Number(row[key] ?? 0)));
+    const metric = (row, key) => {
+      const value = Number(row[key] ?? 0);
+      return (
+        <span className={value === best(key) && value > 0 ? "best-metric" : ""}>
+          {value.toFixed(4)}
+        </span>
+      );
+    };
+    const percent = (value) => `${(Number(value) * 100).toFixed(2)}%`;
+    return (
+      <section className="panel external-baseline">
+        <SectionHeader
+          eyebrow="EXPERIMENT B · EXTERNAL BASELINE"
+          title="General CI outcome prediction on GADFPD"
+          description={`${total.toLocaleString()} labelled GitHub Actions runs, ${external.feature_names?.length ?? 14} commit-and-workflow metadata features, chronological 80/20 split (cutoff ${external.temporal_cutoff}), random seed ${external.random_seed}. Recorded results; the 185 MB dataset is not re-run here.`}
+        />
+
+        <div className="research-note">
+          <AlertTriangle size={19} />
+          <div>
+            <strong>A different task: not comparable with the controlled benchmark above.</strong>
+            <p>
+              This measures general CI outcome (success vs failure) from
+              metadata. GADFPD has no environment fingerprints and no
+              root-cause labels, so it does not evaluate environment-induced
+              failure prediction.
+            </p>
+          </div>
+        </div>
+
+        <div className="external-stats">
+          <div><span>Runs</span><strong>{total.toLocaleString()}</strong></div>
+          <div><span>Train</span><strong>{external.train.rows.toLocaleString()}</strong><em>{percent(external.train.positive_rate)} failures</em></div>
+          <div><span>Test</span><strong>{external.test.rows.toLocaleString()}</strong><em>{percent(external.test.positive_rate)} failures</em></div>
+          <div><span>Repos in both partitions</span><strong>{external.repo_leakage?.shared_repos ?? "?"}</strong><em>possible per-repository leakage</em></div>
+        </div>
+
+        <div className="table-scroll">
+          <table className="feature-table external-table">
+            <thead>
+              <tr>
+                <th>Model</th><th>Precision</th><th>Recall</th><th>F1</th>
+                <th>Bal. acc.</th><th>ROC-AUC</th><th>PR-AUC</th>
+                <th>TN</th><th>FP</th><th>FN</th><th>TP</th>
+              </tr>
+            </thead>
+            <tbody>
+              {external.results.map((row) => {
+                const [[tn, fp], [fn, tp]] = row.confusion_matrix || [[0, 0], [0, 0]];
+                return (
+                  <tr key={row.model}>
+                    <td><strong>{row.model}</strong></td>
+                    <td>{metric(row, "precision")}</td>
+                    <td>{metric(row, "recall")}</td>
+                    <td>{metric(row, "f1")}</td>
+                    <td>{metric(row, "balanced_accuracy")}</td>
+                    <td>{metric(row, "roc_auc")}</td>
+                    <td>{metric(row, "pr_auc")}</td>
+                    <td>{tn.toLocaleString()}</td>
+                    <td>{fp.toLocaleString()}</td>
+                    <td>{fn.toLocaleString()}</td>
+                    <td>{tp.toLocaleString()}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <p className="muted-text">
+          A random classifier's PR-AUC equals the test failure rate
+          ({Number(external.test.positive_rate).toFixed(4)}). Highlighted values are
+          the best in each column.
+        </p>
+
+        {external.limitations?.length > 0 && (
+          <details className="raw-json">
+            <summary>Limitations ({external.limitations.length})</summary>
+            <ul className="limitations">
+              {external.limitations.map((item) => <li key={item}>{item}</li>)}
+            </ul>
+          </details>
+        )}
+      </section>
+    );
+  }
+
   function renderModels() {
     return (
       <>
         <SectionHeader
           eyebrow="MODEL EVALUATION"
           title="Compare prediction approaches"
-          description="Primary holdout results with a supplementary 5-fold cross-validation robustness check."
+          description="Primary results: the stratified 75/25 holdout (random_state 42). An exploratory cross-validation check follows separately."
         />
 
         <div className="model-summary">
@@ -1708,9 +1878,9 @@ f1: Number(
 
         <section className="panel">
           <SectionHeader
-            eyebrow="ROBUSTNESS CHECK"
-            title="Holdout vs 5-Fold CV"
-            description="The holdout is the primary benchmark; cross-validation checks stability across different splits."
+            eyebrow="EXPLORATORY · NOT A PRIMARY RESULT"
+            title="Exploratory 5-fold cross-validation"
+            description="A supplementary stability check on the same 20 examples. It includes two extra model families (SVM, Gradient Boosting) that are not part of the primary comparison. The holdout above is the reported result."
           />
 
           <div className="metric-chart validation-metric-chart">
@@ -1798,8 +1968,8 @@ f1: Number(
           <div className="research-note secondary">
             <Database size={19} />
             <div>
-              <strong>Preliminary controlled benchmark</strong>
-              <p>Both evaluations use the same 20-row controlled dataset. These results do not establish real-world generalization.</p>
+              <strong>Exploratory only</strong>
+              <p>Same 20-row controlled dataset as the holdout. These numbers are not reported as results and do not establish real-world generalisation.</p>
             </div>
           </div>
         </section>
@@ -1926,6 +2096,8 @@ f1: Number(
             </div>
           </section>
         </div>
+
+        {renderExternalBaseline()}
       </>
     );
   }
@@ -2032,9 +2204,12 @@ f1: Number(
   }
 
   function renderCI() {
-    const actionsUrl = analysis?.repository_url
-      ? `${analysis.repository_url}/actions`
-      : null;
+    // ReproLens's own repository: its CI/CD is what the "pipeline" panel
+    // describes, whichever repository is being analysed.
+    const projectUrl = STATIC_DATA
+      ? analysis?.repository_url
+      : apiStatus?.project_repository_url;
+    const actionsUrl = projectUrl ? `${projectUrl}/actions` : null;
 
     return (
       <>
@@ -2102,7 +2277,7 @@ f1: Number(
             <small>
               {analysis?.repository_url ? (
                 <a href={analysis.repository_url} target="_blank" rel="noreferrer">
-                  Open on GitHub
+                  {analysis?.demo_scenario ? "Open demo folder on GitHub" : "Open on GitHub"}
                 </a>
               ) : (
                 "local folder"
@@ -2175,9 +2350,9 @@ f1: Number(
 
         <section className="panel">
           <SectionHeader
-            eyebrow="GITHUB ACTIONS"
-            title="Live pipeline"
-            description="On every push and pull request: tests, this analysis with an AI explanation and Sourcegraph evidence, a PR comment, the gate, and a Docker build. Main deploys the image to GHCR and this dashboard to GitHub Pages."
+            eyebrow="REPROLENS'S OWN CI/CD"
+            title="Live pipeline of this project"
+            description="Every push and pull request to the ReproLens repository runs: the tests, this same analysis of ReproLens itself with an AI explanation and Sourcegraph evidence, a pull-request comment, the gate, and a Docker build. Merging to main publishes the Docker image to GHCR and this dashboard to GitHub Pages."
           />
 
           <div className="ci-links">
@@ -2187,14 +2362,14 @@ f1: Number(
                   <ExternalLink size={14} />
                   GitHub Actions runs
                 </a>
-                <a className="secondary-button" href={`${analysis.repository_url}/pulls`} target="_blank" rel="noreferrer">
+                <a className="secondary-button" href={`${projectUrl}/pulls?q=is%3Apr`} target="_blank" rel="noreferrer">
                   <ExternalLink size={14} />
                   Pull requests (bot comments)
                 </a>
               </>
             ) : (
               <span className="muted-text">
-                This folder has no GitHub remote, so there are no Actions runs to link.
+                The ReproLens repository link is not available.
               </span>
             )}
             {STATIC_DATA && snapshot?.run_url && (
@@ -2499,7 +2674,15 @@ f1: Number(
               <code>GET</code>
               <span>/models</span>
               <em>
-                Model benchmark results
+                Model benchmark results (Experiment A and B)
+              </em>
+            </div>
+
+            <div>
+              <code>GET</code>
+              <span>/scenarios</span>
+              <em>
+                The four built-in demo repositories, analysed
               </em>
             </div>
           </div>
@@ -2589,9 +2772,11 @@ f1: Number(
             <span>
               {STATIC_DATA
                 ? `snapshot · ${(snapshot?.commit || "").slice(0, 7)}`
-                : analysis?.repository_url
-                  ? "GitHub"
-                  : "local folder"}
+                : analysis?.demo_scenario
+                  ? "built-in demo repository"
+                  : analysis?.repository_url
+                    ? "GitHub"
+                    : "local folder"}
             </span>
           </div>
 

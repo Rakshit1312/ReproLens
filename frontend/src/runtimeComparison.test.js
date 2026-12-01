@@ -174,3 +174,17 @@ test("schema 1.0 repository and CI runtimes remain declarations", () => {
   assert.equal(rows[1].ci, "Node 18");
   assert.equal(rows[1].status, "mismatch");
 });
+
+test("observed runtime strings show only the version", async () => {
+  const { versionOnly } = await import("./runtimeComparison.js");
+  assert.equal(versionOnly("Python 3.14.8"), "3.14.8");
+  assert.equal(versionOnly("v24.21.0"), "24.21.0");
+  assert.equal(versionOnly("3.11"), "3.11");
+  assert.equal(versionOnly(">=20"), ">=20");
+});
+
+test("matrix expressions are described, not shown raw", async () => {
+  const { versionOnly, isExpression } = await import("./runtimeComparison.js");
+  assert.ok(isExpression("${{ matrix.python }}"));
+  assert.equal(versionOnly("${{ matrix.python }}"), "from a build matrix (not expanded)");
+});

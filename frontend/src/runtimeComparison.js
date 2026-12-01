@@ -21,10 +21,28 @@ function formatRuntimeValues(section) {
   return RUNTIMES
     .map(([runtime, label]) => {
       const value = readValue(section, runtime);
-      return value ? `${label} ${value}` : null;
+      return value ? `${label} ${versionOnly(value)}` : null;
     })
     .filter(Boolean)
     .join(" · ");
+}
+
+// A GitHub Actions expression such as ${{ matrix.python }}: the version is
+// chosen per matrix job, which ReproLens does not expand.
+export function isExpression(value) {
+  return String(value ?? "").includes("${{");
+}
+
+// "Python 3.14.8" and "v24.1.0" (from `python --version`, `node --version`)
+// are shown as "3.14.8" and "24.1.0" after the runtime label.
+export function versionOnly(value) {
+  if (isExpression(value)) {
+    return "from a build matrix (not expanded)";
+  }
+  return String(value)
+    .trim()
+    .replace(/^(python|node(\.js)?|java|openjdk|ruby)\s+/i, "")
+    .replace(/^v(?=\d)/i, "");
 }
 
 function declaredRuntimes(fingerprint) {
@@ -156,9 +174,11 @@ function runtimeUsedForRequirement(fingerprint) {
     const observedValue = readValue(observed, runtime);
     const declaredValue = readValue(declared, runtime);
     if (observedValue) {
-      values[runtime] = `${observedValue} (observed)`;
+      values[runtime] = `${versionOnly(observedValue)} (observed)`;
     } else if (declaredValue) {
-      values[runtime] = `${declaredValue} (declared)`;
+      values[runtime] = isExpression(declaredValue)
+        ? versionOnly(declaredValue)
+        : `${versionOnly(declaredValue)} (declared)`;
     }
   }
 

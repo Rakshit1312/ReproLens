@@ -40,6 +40,8 @@ class AnalyzeRequest(BaseModel):
     sourcegraph: bool = False
     sourcegraph_query: str | None = None
     llm: bool = False
+    # Use the machine running the API as the development environment.
+    local: bool = False
 
 
 @app.get("/health")
@@ -61,6 +63,7 @@ def analyze(request: AnalyzeRequest):
             use_llm=request.llm,
             sourcegraph_query=(request.sourcegraph_query or "").strip() or None,
             sourcegraph_anonymous=True,
+            compare_local=request.local,
         )
     except RepositoryCloneFailed as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
@@ -110,11 +113,15 @@ def status():
         }
     except LLMConfigurationError:
         pass
+    from reprolens.remote_repo import github_web_url
+
     sourcegraph = SourcegraphService(allow_anonymous=True)
     return {
         "status": "ok",
         "version": app.version,
         "working_directory": str(Path.cwd()),
+        # ReproLens's own GitHub repository (its CI/CD runs and pull requests).
+        "project_repository_url": github_web_url(Path(__file__).resolve().parents[1]),
         "llm": llm,
         "sourcegraph": {
             "endpoint": sourcegraph.endpoint,
