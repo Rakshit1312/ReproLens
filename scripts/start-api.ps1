@@ -19,9 +19,19 @@ Set-Location $root
 
 $busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($busy) {
-    Write-Host "Port $Port is already used by process $($busy.OwningProcess) (probably an older API without the key)." -ForegroundColor Yellow
-    Write-Host "Stop it with:  Stop-Process -Id $($busy.OwningProcess)   then run this script again."
-    exit 1
+    # An older ReproLens API (started earlier, perhaps from another terminal)
+    # still holds the port: stop it and continue. The port's reported owner can
+    # be a launcher that has already exited, so match on the command line.
+    $old = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'uvicorn\s+api\.app:app' })
+    if ($old.Count -gt 0) {
+        Write-Host "Stopping the ReproLens API that was already running (process $(($old | ForEach-Object ProcessId) -join ', '))." -ForegroundColor Yellow
+        $old | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+    }
+    if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
+        Write-Host "Port $Port is used by another program, not ReproLens. Close it or start with:  -Port 8001" -ForegroundColor Yellow
+        exit 1
+    }
 }
 
 $python = Join-Path $root ".venv\Scripts\python.exe"

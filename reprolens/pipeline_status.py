@@ -46,6 +46,13 @@ def _run_summary(run: dict[str, Any], with_jobs: bool) -> dict[str, Any]:
         "branch": run.get("head_branch"),
         "sha": (run.get("head_sha") or "")[:7],
         "message": ((run.get("head_commit") or {}).get("message") or "").split("\n")[0][:120],
+        # Who made the change and where to see the code that changed.
+        "author": ((run.get("head_commit") or {}).get("author") or {}).get("name"),
+        "actor": (run.get("actor") or {}).get("login"),
+        "commit_url": (
+            f"{(run.get('repository') or {}).get('html_url')}/commit/{run.get('head_sha')}"
+            if (run.get("repository") or {}).get("html_url") and run.get("head_sha") else None
+        ),
         "event": run.get("event"),
         "status": run.get("status"),
         "conclusion": run.get("conclusion"),
