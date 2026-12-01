@@ -3552,3 +3552,60 @@ a.evidence-card {
 .no-ci-columns > div > strong { display: block; margin-bottom: 8px; font-size: 13px; }
 .no-ci-columns ul { margin: 0; padding-left: 18px; color: var(--text-soft); font-size: 13px; line-height: 1.8; }
 .ci-status.no-ci { border-color: var(--border); background: var(--panel-soft); }
+
+/* Live analysis pipeline and its summary */
+.pipeline-progress { margin-bottom: 18px; }
+.pipeline-progress.live { border-color: rgba(124, 85, 232, 0.45); box-shadow: 0 0 0 1px rgba(124, 85, 232, 0.15); }
+.pipeline-progress.failed { border-color: rgba(239, 116, 125, 0.4); }
+.step-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 6px; }
+.step-row {
+  display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 10px;
+  padding: 9px 12px; border-radius: 9px; background: var(--panel-soft); border: 1px solid var(--border-soft);
+  transition: background 0.2s, border-color 0.2s;
+}
+.step-row .step-icon { display: flex; justify-content: center; color: var(--muted); }
+.step-row.done .step-icon { color: var(--green); }
+.step-row.failed .step-icon { color: var(--red); }
+.step-row.running { border-color: var(--purple); background: var(--purple-soft); }
+.step-row.running .step-icon { color: var(--purple-light); }
+.step-row.waiting, .step-row.skipped { opacity: 0.55; }
+.step-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.step-text strong { font-size: 13.5px; }
+.step-text span { font-size: 12.5px; color: var(--text-soft); overflow-wrap: anywhere; }
+.step-row em { font-style: normal; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.step-row.done em { color: var(--text-soft); }
+
+/* Blank start */
+.start-panel { margin-bottom: 18px; }
+.start-steps { margin: 14px 0; padding-left: 20px; display: grid; gap: 8px; color: var(--text-soft); font-size: 14px; line-height: 1.6; }
+.start-steps strong { color: var(--text); }
+.start-pipeline { display: flex; flex-wrap: wrap; gap: 8px; }
+.start-pipeline span {
+  padding: 5px 10px; font-size: 12px; color: var(--text-soft);
+  background: var(--panel-soft); border: 1px solid var(--border); border-radius: 999px;
+}
+
+/* CI/CD pipeline page */
+.pipeline-flow { display: grid; grid-template-columns: 1.25fr auto 1fr auto 0.9fr; gap: 12px; align-items: start; }
+@media (max-width: 1300px) { .pipeline-flow { grid-template-columns: 1fr; } .flow-arrow { transform: rotate(90deg); justify-self: center; } }
+.flow-stage { display: grid; gap: 12px; min-width: 0; }
+.flow-label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--purple-light); }
+.flow-arrow { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 60px; color: var(--muted); font-size: 11px; }
+.workflow-card, .deploy-card { padding: 16px; min-width: 0; }
+.workflow-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.workflow-head > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.workflow-head code { font-size: 11px; color: var(--muted); }
+.workflow-run { font-size: 12.5px; color: var(--text-soft); line-height: 1.6; margin: 8px 0; overflow-wrap: anywhere; }
+.workflow-run a { color: var(--purple-light); }
+.job { margin-top: 8px; border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px 10px; background: var(--bg-soft); }
+.job summary { cursor: pointer; font-size: 12.5px; color: var(--text-soft); display: flex; align-items: center; gap: 6px; }
+.job-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.job-dot.ok { background: var(--green); }
+.job-dot.bad { background: var(--red); }
+.job-dot.busy { background: var(--orange); }
+.job-steps { margin: 8px 0 0; padding-left: 4px; list-style: none; display: grid; gap: 3px; font-size: 12px; color: var(--text-soft); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.job-steps li.success { color: var(--text-soft); }
+.job-steps li.failure { color: var(--red); }
+.job-steps li.skipped { color: var(--muted); }
+
+.job summary { flex-wrap: wrap; }

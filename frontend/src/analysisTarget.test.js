@@ -73,22 +73,13 @@ test("analysis targets round-trip through the page URL", async () => {
   ]) {
     assert.deepEqual(targetFromSearch(searchFromTarget(target)), target);
   }
-  // The default (the failing demo, Sourcegraph on) is a clean URL.
+  // The default is blank: no repository, so a clean URL and nothing analysed.
+  assert.equal(searchFromTarget({ repository: "", question: "", sourcegraph: true, local: false }), "");
+  assert.deepEqual(targetFromSearch(""), { repository: "", question: "", sourcegraph: true, local: false });
   assert.equal(
-    searchFromTarget({
-      repository: "demo:python-version-mismatch",
-      question: "Does the CI Python version satisfy requires-python?",
-      sourcegraph: true,
-      local: false,
-    }),
-    ""
+    searchFromTarget({ repository: "demo:python-version-mismatch", question: "", sourcegraph: true }),
+    "?repo=demo%3Apython-version-mismatch"
   );
-  assert.deepEqual(targetFromSearch(""), {
-    repository: "demo:python-version-mismatch",
-    question: "Does the CI Python version satisfy requires-python?",
-    sourcegraph: true,
-    local: false,
-  });
 });
 
 test("development facts are listed with their source", async () => {

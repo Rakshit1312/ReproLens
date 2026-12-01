@@ -16,7 +16,6 @@ import {
   CheckCircle2,
   ChevronRight,
   CircleDot,
-  Code2,
   Cpu,
   Database,
   ExternalLink,
@@ -28,6 +27,7 @@ import {
   Network,
   RefreshCw,
   Play,
+  Rocket,
   Search,
   Server,
   ShieldCheck,
@@ -39,6 +39,13 @@ import {
 } from "lucide-react";
 
 import { CompatibilityStatus } from "./CompatibilityStatus.js";
+import {
+  PIPELINE_STEPS,
+  applyStep,
+  formatDuration,
+  plannedSteps,
+  readNdjson,
+} from "./analysisStream.js";
 import {
   DEFAULT_TARGET,
   EXAMPLE_REPOSITORIES,
@@ -103,6 +110,7 @@ const NAV = [
   { id: "models", label: "Models", icon: BarChart3 },
   { id: "evidence", label: "Evidence", icon: BookOpen },
   { id: "ci", label: "CI Runs", icon: Workflow },
+  { id: "pipeline", label: "CI/CD Pipeline", icon: Rocket },
 ];
 
 const SECONDARY = [
@@ -540,7 +548,9 @@ export default function App() {
 
   const [models, setModels] = useState(null);
 
-  const [loading, setLoading] = useState(true);
+  // Only the static snapshot shows a loading screen; the live dashboard
+  // opens blank and shows each analysis step as it runs.
+  const [loading, setLoading] = useState(STATIC_DATA);
 
   const [error, setError] = useState("");
 
@@ -561,8 +571,12 @@ export default function App() {
   // Built-in demo repositories, each analysed deterministically by the API.
   const [scenarios, setScenarios] = useState(null);
 
-  // True while the AI explanation for the analysis on screen is generated.
-  const [aiPending, setAiPending] = useState(false);
+  // The analysis being run: the planned pipeline steps and each step's
+  // status, duration and finding as the API reports it.
+  const [progress, setProgress] = useState(null);
+
+  // ReproLens's own CI/CD runs and deployments (CI/CD Pipeline page).
+  const [pipeline, setPipeline] = useState({ loading: false, data: null });
 
   // Why the AI explanation for the analysis on screen failed (the verified
   // results stay on screen); empty when it did not fail.
@@ -626,16 +640,28 @@ export default function App() {
     return { analysisData, modelsData, statusData };
   }, [fetchStatus]);
 
+  const fetchModels = useCallback(async () => {
+    try {
+      const response = await fetch(`${API}/models`);
+      return response.ok ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   // llm: true, false, or "auto" (AI on when the API has a key configured).
-  // With AI, the deterministic result is shown first (about a second) and the
-  // AI explanation replaces it when ready (10-20 seconds).
+  // Live: the API streams each pipeline step; the steps are shown as they
+  // finish (at least a fifth of a second apart, so fast steps can be followed)
+  // and the report is applied at the end.
   const loadData = useCallback(async (llm, request) => {
     const run = ++runRef.current;
     const current = () => run === runRef.current;
     const apply = ({ analysisData, modelsData, meta, statusData }) => {
       setError("");
       setAnalysis(analysisData);
-      setModels(modelsData);
+      if (modelsData) {
+        setModels(modelsData);
+      }
       setSnapshot(meta || null);
       if (statusData) {
         setApiStatus(statusData);
@@ -650,56 +676,103 @@ export default function App() {
         );
       }
     };
-
-    let first;
     setAiError("");
+
+    if (STATIC_DATA) {
+      try {
+        const data = await fetchData(llm === true, request);
+        if (current()) {
+          apply(data);
+        }
+        return true;
+      } catch (err) {
+        if (current()) {
+          setError(friendlyError(err));
+        }
+        return false;
+      } finally {
+        if (current()) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    }
+
+    let statusData = null;
+    let wantAi = llm === true;
+    if (llm === "auto") {
+      statusData = await fetchStatus();
+      wantAi = Boolean(statusData?.llm?.configured);
+      if (current()) {
+        setUseLlm(wantAi);
+      }
+    }
+
+    setProgress({
+      running: true,
+      failed: false,
+      repository: request.repository,
+      planned: plannedSteps(request),
+      steps: [],
+      startedAt: Date.now(),
+    });
+    let reveal = Promise.resolve();
+    const show = (record) => {
+      reveal = reveal
+        .then(() => new Promise((resolve) => window.setTimeout(resolve, record.status === "running" ? 60 : 200)))
+        .then(() => {
+          if (current()) {
+            setProgress((state) => state && { ...state, steps: applyStep(state.steps, record) });
+          }
+        });
+    };
+
     try {
-      first = await fetchData(STATIC_DATA ? llm === true : false, request);
+      const response = await fetch(`${API}/analyze/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildAnalyzeBody(request, wantAi)),
+      });
+      if (!response.ok) {
+        throw new Error(await apiErrorMessage(response, "Analysis"));
+      }
+      let report = null;
+      let failure = null;
+      await readNdjson(response, (line) => {
+        if (line.type === "step") {
+          show(line);
+        } else if (line.type === "result") {
+          report = line.report;
+        } else if (line.type === "error") {
+          failure = line;
+        }
+      });
+      await reveal;
       if (!current()) {
         return false;
       }
-      apply(first);
+      if (failure || !report) {
+        throw new Error(`Analysis: ${failure?.detail || "the API returned no result."}`);
+      }
+      apply({ analysisData: report, statusData: statusData || (await fetchStatus()) });
+      if (report.llm_status === "failed") {
+        setAiError(report.llm_error || "The AI explanation failed.");
+      }
+      return true;
     } catch (err) {
+      await reveal;
       if (current()) {
         setError(friendlyError(err));
+        setProgress((state) => state && { ...state, failed: true });
         // The API may have been restarted with a different configuration.
-        void fetchStatus().then((statusData) => setApiStatus(statusData));
+        void fetchStatus().then((data) => setApiStatus(data));
       }
       return false;
     } finally {
       if (current()) {
         setLoading(false);
         setRefreshing(false);
-        setAiPending(false);
-      }
-    }
-
-    const wantAi = !STATIC_DATA && (
-      llm === "auto" ? Boolean(first.statusData?.llm?.configured) : llm === true
-    );
-    if (llm === "auto") {
-      setUseLlm(wantAi);
-    }
-    if (!wantAi) {
-      return true;
-    }
-
-    setAiPending(true);
-    try {
-      const second = await fetchData(true, request);
-      if (current()) {
-        apply(second);
-      }
-      return true;
-    } catch (err) {
-      if (current()) {
-        setAiError(friendlyError(err).replace(/^Analysis:\s*/, ""));
-        void fetchStatus().then((statusData) => setApiStatus(statusData));
-      }
-      return false;
-    } finally {
-      if (current()) {
-        setAiPending(false);
+        setProgress((state) => state && { ...state, running: false, finishedAt: Date.now() });
       }
     }
   }, [fetchData, fetchStatus]);
@@ -736,13 +809,53 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // First load: the default analysis, with AI when the API has a key.
+  // First load. Live: the API status and model results, and an analysis only
+  // when the link names a repository (?repo=...); otherwise the page opens
+  // blank. Static snapshot: the analysis CI produced for this commit.
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadData("auto", INITIAL_TARGET);
+      if (STATIC_DATA) {
+        void loadData(false, INITIAL_TARGET);
+        return;
+      }
+      void Promise.all([fetchStatus(), fetchModels()]).then(([statusData, modelsData]) => {
+        setApiStatus(statusData);
+        if (modelsData) {
+          setModels(modelsData);
+        }
+        if (INITIAL_TARGET.repository) {
+          void loadData("auto", INITIAL_TARGET);
+        } else {
+          setUseLlm(Boolean(statusData?.llm?.configured));
+        }
+      });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadData]);
+  }, [loadData, fetchStatus, fetchModels]);
+
+  const loadPipeline = useCallback(async () => {
+    if (STATIC_DATA) {
+      return;
+    }
+    setPipeline((state) => ({ ...state, loading: true }));
+    try {
+      const response = await fetch(`${API}/pipeline`);
+      const data = response.ok ? await response.json() : { error: `The API returned HTTP ${response.status}.` };
+      setPipeline({ loading: false, data });
+    } catch (err) {
+      setPipeline({ loading: false, data: { error: friendlyError(err) } });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (active !== "pipeline" || pipeline.data || pipeline.loading) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      void loadPipeline();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [active, pipeline.data, pipeline.loading, loadPipeline]);
 
   const loadScenarios = useCallback(async () => {
     if (STATIC_DATA) {
@@ -794,6 +907,11 @@ export default function App() {
     analysis?.retrieved_context || [];
 
   const gate = analysis?.gate || null;
+
+  // The AI step of the running analysis is in progress.
+  const aiPending = Boolean(
+    progress?.running && progress.steps.some((step) => step.id === "llm" && step.status === "running")
+  );
 
   // No GitHub Actions workflow: there is no CI side to compare, so the gate
   // has nothing to check (it is not a pass).
@@ -948,7 +1066,8 @@ f1: Number(
           <button
             className="primary-button analyze-submit"
             type="submit"
-            disabled={refreshing}
+            disabled={refreshing || !draft.repository.trim()}
+            title={draft.repository.trim() ? "Run the analysis pipeline" : "Enter a repository first"}
           >
             {refreshing ? (
               <RefreshCw size={15} className="spin" />
@@ -1075,6 +1194,352 @@ f1: Number(
           </div>
         </div>
       </section>
+    );
+  }
+
+  function stepIcon(status) {
+    if (status === "running") {
+      return <RefreshCw size={16} className="spin" />;
+    }
+    if (status === "done") {
+      return <CheckCircle2 size={16} />;
+    }
+    if (status === "failed") {
+      return <XCircle size={16} />;
+    }
+    return <CircleDot size={16} />;
+  }
+
+  // One row per pipeline step: planned steps not reached yet are "waiting".
+  function renderStepRows(steps, planned, live) {
+    const byId = Object.fromEntries((steps || []).map((step) => [step.id, step]));
+    const order = planned || PIPELINE_STEPS.filter((step) => byId[step.id]);
+    return (
+      <ol className="step-list">
+        {order.map((plannedStep, index) => {
+          const step = { ...plannedStep, ...(byId[plannedStep.id] || {}) };
+          const status = byId[plannedStep.id]?.status || (live ? "waiting" : "skipped");
+          return (
+            <li className={`step-row ${status}`} key={step.id}>
+              <span className="step-icon">{stepIcon(status)}</span>
+              <div className="step-text">
+                <strong>
+                  {index + 1}. {step.title}
+                </strong>
+                <span>
+                  {status === "waiting" || (status === "running" && !step.detail)
+                    ? step.what
+                    : step.detail || step.what}
+                </span>
+              </div>
+              <em>
+                {status === "running"
+                  ? "running…"
+                  : status === "waiting"
+                    ? "waiting"
+                    : status === "skipped"
+                      ? "skipped"
+                      : formatDuration(step.ms)}
+              </em>
+            </li>
+          );
+        })}
+      </ol>
+    );
+  }
+
+  // The live pipeline while an analysis runs (and the failed step if it stops).
+  function renderProgress() {
+    if (!progress || !(progress.running || progress.failed)) {
+      return null;
+    }
+    const done = progress.steps.filter((step) => step.status !== "running").length;
+    return (
+      <section className={`panel pipeline-progress ${progress.failed ? "failed" : "live"}`}>
+        <SectionHeader
+          eyebrow={progress.running ? "ANALYSIS PIPELINE · LIVE" : "ANALYSIS PIPELINE · STOPPED"}
+          title={`${progress.running ? "Analysing" : "Could not analyse"} ${progress.repository}`}
+          description={
+            progress.running
+              ? `Step ${Math.min(done + 1, progress.planned.length)} of ${progress.planned.length}. Each step runs on the ReproLens API and reports what it found.`
+              : "The step marked with a cross stopped the analysis; the reason is in the red banner above."
+          }
+          action={progress.running ? <RefreshCw size={18} className="spin" /> : null}
+        />
+        {renderStepRows(progress.steps, progress.planned, true)}
+      </section>
+    );
+  }
+
+  // How the result on screen was produced: the steps the API reported.
+  function renderRunSummary() {
+    const steps = analysis?.steps;
+    if (!steps?.length || progress?.running) {
+      return null;
+    }
+    const total = steps.reduce((sum, step) => sum + (step.ms || 0), 0);
+    const ran = steps.filter((step) => step.status === "done").length;
+    return (
+      <section className="panel pipeline-progress done">
+        <SectionHeader
+          eyebrow="HOW THIS RESULT WAS PRODUCED"
+          title={`${ran} pipeline steps in ${formatDuration(total)}`}
+          description="Each step ran on the ReproLens API for this repository. The sidebar pages show the details of each step's output."
+          action={
+            !STATIC_DATA && (
+              <button className="secondary-button" disabled={refreshing} onClick={() => void rerun()}>
+                <RefreshCw size={15} className={refreshing ? "spin" : ""} />
+                Re-run
+              </button>
+            )
+          }
+        />
+        {renderStepRows(steps, null, false)}
+      </section>
+    );
+  }
+
+  // The blank start: what to enter and what will happen.
+  function renderStart() {
+    return (
+      <section className="panel start-panel">
+        <SectionHeader
+          eyebrow="START HERE"
+          title="Analyse a repository before its CI runs"
+          description="ReproLens reads a repository's files, compares the development side with what its CI workflow declares, predicts the failure risk, finds the evidence and has an AI explain it, with every claim checked."
+        />
+        <ol className="start-steps">
+          <li>
+            <strong>Enter a repository</strong> in the box above: a GitHub link
+            (<code>https://github.com/pallets/flask</code>), a folder path, or <code>.</code> for
+            ReproLens itself.
+          </li>
+          <li>
+            <strong>Optionally ask a question</strong>, for example
+            {" "}<em>Does the CI Python version satisfy requires-python?</em>
+          </li>
+          <li>
+            <strong>Press Analyze</strong> and watch the pipeline: fingerprinting, comparison,
+            prediction, retrieval, Sourcegraph, the AI explanation and the gate, step by step.
+          </li>
+        </ol>
+        <div className="start-pipeline">
+          {PIPELINE_STEPS.filter((step) => step.id !== "local").map((step, index) => (
+            <span key={step.id}>
+              {index + 1}. {step.title}
+            </span>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  function renderNoAnalysis() {
+    return (
+      <section className="panel start-panel">
+        <SectionHeader
+          eyebrow="NO ANALYSIS YET"
+          title="Analyse a repository to fill this page"
+          description="Enter a GitHub link, a folder path or . (ReproLens itself) in the box above and press Analyze, or pick an example on the Overview."
+          action={
+            <button className="secondary-button" onClick={focusRepository}>
+              <Search size={15} />
+              Enter a repository
+            </button>
+          }
+        />
+      </section>
+    );
+  }
+
+  function formatWhen(iso) {
+    if (!iso) {
+      return "";
+    }
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  }
+
+  function runBadge(run) {
+    if (!run) {
+      return <span className="status-pill neutral">NO RUN</span>;
+    }
+    if (run.status !== "completed") {
+      return <span className="status-pill risk-medium">{String(run.status || "running").toUpperCase()}</span>;
+    }
+    return (
+      <span className={`status-pill ${run.conclusion === "success" ? "success" : "risk-high"}`}>
+        {String(run.conclusion || "unknown").toUpperCase()}
+      </span>
+    );
+  }
+
+  function renderWorkflowCard(workflow, open) {
+    const run = workflow.latest;
+    return (
+      <div className="panel workflow-card" key={workflow.file}>
+        <div className="workflow-head">
+          <div>
+            <strong>{workflow.name}</strong>
+            <code>{workflow.file}</code>
+          </div>
+          {runBadge(run)}
+        </div>
+        <p className="muted-text">{workflow.description}</p>
+        {run ? (
+          <>
+            <p className="workflow-run">
+              Latest run: <a href={run.url} target="_blank" rel="noreferrer">{run.branch} · {run.sha}</a>
+              {" "}· {run.event} · {formatWhen(run.updated_at || run.created_at)}
+              {run.message ? <><br /><em>{run.message}</em></> : null}
+            </p>
+            {run.jobs.map((job) => (
+              <details className="job" key={job.name} open={open}>
+                <summary>
+                  <span className={`job-dot ${job.conclusion === "success" ? "ok" : job.conclusion ? "bad" : "busy"}`} />
+                  Job <strong>{job.name}</strong> · {job.steps.length} steps · {job.conclusion || job.status}
+                </summary>
+                <ol className="job-steps">
+                  {job.steps.map((step, index) => (
+                    <li key={`${index}-${step.name}`} className={step.conclusion || step.status}>
+                      {step.conclusion === "success" ? "✓" : step.conclusion === "skipped" ? "–" : step.conclusion ? "✗" : "…"} {step.name}
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            ))}
+          </>
+        ) : (
+          <p className="muted-text">No run yet.</p>
+        )}
+      </div>
+    );
+  }
+
+  function renderPipeline() {
+    if (STATIC_DATA) {
+      const repoUrl = analysis?.repository_url;
+      return (
+        <>
+          <SectionHeader
+            eyebrow="CI/CD PIPELINE"
+            title="How every change is built, checked and deployed"
+            description="This page is the deployed snapshot. The live pipeline status (runs, jobs, steps) is shown on the local dashboard; the links below open it on GitHub."
+          />
+          <div className="ci-links">
+            {repoUrl && (
+              <a className="secondary-button" href={`${repoUrl}/actions`} target="_blank" rel="noreferrer">
+                <ExternalLink size={14} /> GitHub Actions runs
+              </a>
+            )}
+            {snapshot?.run_url && (
+              <a className="secondary-button" href={snapshot.run_url} target="_blank" rel="noreferrer">
+                <ExternalLink size={14} /> Run that deployed this page
+              </a>
+            )}
+          </div>
+        </>
+      );
+    }
+    const data = pipeline.data;
+    const workflows = data?.workflows || [];
+    const deployments = data?.deployments || {};
+    const pages = deployments.pages;
+    const ghcr = deployments.ghcr;
+    return (
+      <>
+        <SectionHeader
+          eyebrow="CI/CD PIPELINE · LIVE FROM GITHUB"
+          title="How every change is built, checked and deployed"
+          description={
+            data?.repository
+              ? `ReproLens's own pipeline for ${data.repository}${data.fetched_at ? ` · fetched ${formatWhen(data.fetched_at)}` : ""}${data.cached ? " (cached for a minute)" : ""}`
+              : "ReproLens's own GitHub Actions pipeline and its deployments."
+          }
+          action={
+            <div className="ci-links">
+              <button className="secondary-button" disabled={pipeline.loading} onClick={() => void loadPipeline()}>
+                <RefreshCw size={15} className={pipeline.loading ? "spin" : ""} />
+                Refresh
+              </button>
+              {data?.actions_url && (
+                <a className="secondary-button" href={data.actions_url} target="_blank" rel="noreferrer">
+                  <ExternalLink size={14} /> GitHub Actions
+                </a>
+              )}
+            </div>
+          }
+        />
+
+        {pipeline.loading && !data && (
+          <section className="panel"><p className="muted-text">Fetching the latest runs from GitHub…</p></section>
+        )}
+        {data?.error && (
+          <section className="panel no-ci-notice"><p>{data.error}</p></section>
+        )}
+        {data?.warning && <p className="muted-text">{data.warning} Showing the last fetched status.</p>}
+
+        {workflows.length > 0 && (
+          <div className="pipeline-flow">
+            <div className="flow-stage">
+              <span className="flow-label">1 · Every push and pull request</span>
+              {workflows.filter((w) => w.file.endsWith("reprolens.yml")).map((w) => renderWorkflowCard(w, true))}
+            </div>
+            <div className="flow-arrow"><ArrowRight size={20} /><span>merge to main</span></div>
+            <div className="flow-stage">
+              <span className="flow-label">2 · Continuous deployment</span>
+              {workflows.filter((w) => !w.file.endsWith("reprolens.yml")).map((w) => renderWorkflowCard(w, false))}
+            </div>
+            <div className="flow-arrow"><ArrowRight size={20} /><span>deployed</span></div>
+            <div className="flow-stage">
+              <span className="flow-label">3 · Active deployments</span>
+              <div className="panel deploy-card">
+                <div className="workflow-head">
+                  <strong>GitHub Pages: this dashboard</strong>
+                  <span className={`status-pill ${pages?.state === "success" ? "success" : "neutral"}`}>
+                    {pages?.state === "success" ? "LIVE" : String(pages?.state || "unknown").toUpperCase()}
+                  </span>
+                </div>
+                {pages ? (
+                  <p className="workflow-run">
+                    <a href={pages.url} target="_blank" rel="noreferrer">{pages.url}</a><br />
+                    Commit {pages.sha} · deployed {formatWhen(pages.created_at)}
+                  </p>
+                ) : (
+                  <p className="muted-text">No Pages deployment found.</p>
+                )}
+              </div>
+              <div className="panel deploy-card">
+                <div className="workflow-head">
+                  <strong>Docker image on GHCR</strong>
+                  <span className={`status-pill ${ghcr?.last_publish?.conclusion === "success" ? "success" : "neutral"}`}>
+                    {ghcr?.last_publish?.conclusion === "success" ? "PUBLISHED" : "UNKNOWN"}
+                  </span>
+                </div>
+                {ghcr && (
+                  <p className="workflow-run">
+                    <a href={ghcr.url} target="_blank" rel="noreferrer">{ghcr.image}</a><br />
+                    <code>{ghcr.pull}</code><br />
+                    {ghcr.last_publish ? `Commit ${ghcr.last_publish.sha} · ${formatWhen(ghcr.last_publish.updated_at)}` : ""}
+                  </p>
+                )}
+              </div>
+              <div className="panel deploy-card">
+                <div className="workflow-head">
+                  <strong>ReproLens API (this laptop)</strong>
+                  <span className={`status-pill ${apiStatus ? "success" : "neutral"}`}>
+                    {apiStatus ? "RUNNING" : "OFF"}
+                  </span>
+                </div>
+                <p className="workflow-run">
+                  <a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">http://127.0.0.1:8000/docs</a><br />
+                  {apiStatus?.llm?.configured ? `AI: ${apiStatus.llm.model}` : "AI: off"} · serves this dashboard
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
     );
   }
 
@@ -1221,10 +1686,16 @@ f1: Number(
   }
 
   function renderOverview() {
+    if (!analysis) {
+      return (
+        <>
+          {renderStart()}
+          {renderScenarioBoard()}
+        </>
+      );
+    }
     return (
       <>
-        {renderScenarioBoard()}
-
         {renderNoCiNotice()}
 
         {gate && !gate.passed && (
@@ -1239,69 +1710,7 @@ f1: Number(
           </div>
         )}
 
-        <div className="hero compact-hero">
-          <div>
-            <div className="hero-kicker">
-              <span className="live-dot" />
-              PRE-CI INTELLIGENCE
-            </div>
-
-            <h1>
-              Environment intelligence
-              <br />
-              <span>
-                before your CI runs.
-              </span>
-            </h1>
-
-            <p>
-              ReproLens detects
-              development-to-CI environment
-              differences, estimates failure
-              risk, and retrieves repository
-              evidence before the pipeline
-              executes.
-            </p>
-
-            <div className="hero-actions">
-              <button
-                className="primary-button"
-                onClick={() =>
-                  setActive("analysis")
-                }
-              >
-                Inspect environment
-                <ArrowRight size={16} />
-              </button>
-
-              <button
-                className="secondary-button"
-                disabled={STATIC_DATA || refreshing}
-                onClick={() => {
-                  void rerun();
-                }}
-              >
-                <RefreshCw
-                  size={15}
-                  className={
-                    refreshing ? "spin" : ""
-                  }
-                />
-                Refresh analysis
-              </button>
-            </div>
-          </div>
-
-          <div className="hero-orbit">
-            <div className="orbit-ring orbit-one" />
-            <div className="orbit-ring orbit-two" />
-
-            <div className="orbit-core">
-              <ShieldCheck size={30} />
-              <span>PRE-CI</span>
-            </div>
-          </div>
-        </div>
+        {renderRunSummary()}
 
         <div className="metrics-grid">
           <MetricCard
@@ -1507,6 +1916,8 @@ f1: Number(
             </div>
           </section>
         </div>
+
+        {renderScenarioBoard()}
       </>
     );
   }
@@ -1665,72 +2076,7 @@ f1: Number(
           />
         </section>
 
-        <section className="panel">
-          <SectionHeader
-            eyebrow="PIPELINE"
-            title="How ReproLens reasons"
-          />
-
-          <div className="pipeline">
-            {[
-              [
-                Code2,
-                "Repository",
-                "Source + configuration",
-              ],
-              [
-                Cpu,
-                "Fingerprint",
-                "Dev / CI environments",
-              ],
-              [
-                GitBranch,
-                "Diff",
-                "Compatibility signals",
-              ],
-              [
-                BarChart3,
-                "Prediction",
-                "Failure risk",
-              ],
-              [
-                BookOpen,
-                "Retrieval",
-                "Supporting evidence",
-              ],
-              [
-                Sparkles,
-                "Explanation",
-                "Evidence-grounded output",
-              ],
-            ].map(
-              (
-                [Icon, title, subtitle],
-                index
-              ) => (
-                <div
-                  className="pipeline-node"
-                  key={title}
-                >
-                  <div className="pipeline-icon">
-                    <Icon size={17} />
-                  </div>
-
-                  <strong>{title}</strong>
-
-                  <span>{subtitle}</span>
-
-                  {index < 5 && (
-                    <ArrowRight
-                      className="pipeline-arrow"
-                      size={15}
-                    />
-                  )}
-                </div>
-              )
-            )}
-          </div>
-        </section>
+        {renderRunSummary()}
       </>
     );
   }
@@ -2242,12 +2588,18 @@ f1: Number(
                 <p>
                   {analysis?.sourcegraph_status === "disabled" || !analysis
                     ? "Sourcegraph was off for this analysis. Tick “Sourcegraph public code search” and press Analyze."
-                    : `Sourcegraph status: ${analysis.sourcegraph_status}.`}
+                    : analysis.sourcegraph_status === "success_empty"
+                      ? "Sourcegraph answered but returned no matching public code this time. sourcegraph.com limits anonymous searches when many arrive at once; press Re-run in a minute. The rest of the analysis is unaffected."
+                      : "Sourcegraph could not be reached for this analysis (network or a busy server). The rest of the analysis is unaffected; press Re-run to try again."}
                 </p>
               </div>
 
               <span className="status-pill neutral">
-                {(analysis?.sourcegraph_status || "off").toUpperCase()}
+                {analysis?.sourcegraph_status === "success_empty"
+                  ? "NO RESULTS"
+                  : analysis?.sourcegraph_status === "disabled" || !analysis
+                    ? "OFF"
+                    : "UNAVAILABLE"}
               </span>
             </div>
           )}
@@ -2751,7 +3103,13 @@ f1: Number(
   }
 
   function renderContent() {
+    if (!analysis && ["analysis", "evidence", "ci", "prediction", "retrieval"].includes(active)) {
+      return renderNoAnalysis();
+    }
     switch (active) {
+      case "pipeline":
+        return renderPipeline();
+
       case "analysis":
         return renderAnalysis();
 
@@ -2823,13 +3181,15 @@ f1: Number(
           disabled={STATIC_DATA}
         >
           <div className="repo-avatar">
-            {repoName.charAt(0).toUpperCase()}
+            {analysis ? repoName.charAt(0).toUpperCase() : "+"}
           </div>
 
           <div>
-            <strong>{repoName}</strong>
+            <strong>{analysis ? repoName : "No repository yet"}</strong>
             <span>
-              {STATIC_DATA
+              {!analysis
+                ? "enter one above"
+                : STATIC_DATA
                 ? `snapshot · ${(snapshot?.commit || "").slice(0, 7)}`
                 : analysis?.demo_scenario
                   ? "built-in demo repository"
@@ -3004,7 +3364,14 @@ f1: Number(
 
           {renderAnalyzeBar()}
 
-          {renderContent()}
+          {renderProgress()}
+
+          {/* While an analysis runs, the previous result is hidden so it is
+              not mistaken for the new one; pages that do not depend on the
+              analysis stay visible. */}
+          {progress?.running && !["pipeline", "models", "developer"].includes(active)
+            ? null
+            : renderContent()}
         </div>
 
         <footer className="footer">
