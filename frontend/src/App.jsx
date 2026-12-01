@@ -1396,6 +1396,19 @@ f1: Number(
               Latest run: <a href={run.url} target="_blank" rel="noreferrer">{run.branch} · {run.sha}</a>
               {" "}· {run.event} · {formatWhen(run.updated_at || run.created_at)}
               {run.message ? <><br /><em>{run.message}</em></> : null}
+              {(run.author || run.actor) && (
+                <>
+                  <br />
+                  by <strong>{run.author || run.actor}</strong>
+                  {run.actor && run.author && run.actor !== run.author ? ` (${run.actor})` : ""}
+                  {run.commit_url && (
+                    <>
+                      {" · "}
+                      <a href={run.commit_url} target="_blank" rel="noreferrer">View code changes</a>
+                    </>
+                  )}
+                </>
+              )}
             </p>
             {run.jobs.map((job) => (
               <details className="job" key={job.name} open={open}>
